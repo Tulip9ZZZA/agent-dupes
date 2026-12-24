@@ -262,16 +262,34 @@ def quarantine_approved(config, approved: list[ApprovedItem],
                         else:
                             ok = False
                             why = f"atomic folder move failed: {exc}"
-                for fe in f_entries:
-                    if ok:
+                if ok:
+                    for fe in f_entries:
                         fe.status = "moved"
                         fe.error = ""
-                        report.moved.append(fe.original_path)
+                    try:
+                        save_batch(config, batch)
+                    except OSError as exc:
+                        rollback_note = "folder rolled back"
+                        try:
+                            os.rename(dst_root, froot)
+                            _fsync_dir(os.path.dirname(froot))
+                            _fsync_dir(os.path.dirname(dst_root))
+                        except OSError as rb_exc:
+                            rollback_note = f"rollback also failed: {rb_exc}"
+                        why = f"manifest write failed ({exc}), {rollback_note}"
+                        for fe in f_entries:
+                            fe.status = "failed"
+                            fe.error = why
+                            report.failed.append({"path": fe.original_path, "why": why})
                     else:
+                        for fe in f_entries:
+                            report.moved.append(fe.original_path)
+                else:
+                    for fe in f_entries:
                         fe.status = "failed"
                         fe.error = why
                         report.failed.append({"path": fe.original_path, "why": why})
-                save_batch(config, batch)
+                    save_batch(config, batch)
                 continue
 
             item = items_by_path.get(entry.original_path)
@@ -749,6 +767,20 @@ def verify_batch(config, batch_id: str) -> dict:
             continue
         if compute_sha256(path) != entry.sha256:
             problems.append({"path": path, "why": "digest mismatch"})
+    # Flag any partially moved folder so a crashed or interrupted partial move
+    # is never reported clean.
+    folder_groups: dict[str, list[BatchEntry]] = {}
+    for entry in batch.entries:
+        if entry.folder_root:
+            folder_groups.setdefault(entry.folder_root, []).append(entry)
+    for froot, f_entries in folder_groups.items():
+        statuses = {e.status for e in f_entries}
+        if "moved" in statuses and len(statuses) > 1:
+            problems.append({
+                "path": froot,
+                "why": "partially moved folder: run restore to roll back",
+            })
+
     return {
         "batch_id": batch_id,
         "checked": checked,

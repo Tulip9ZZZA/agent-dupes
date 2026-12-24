@@ -1531,5 +1531,136 @@ class TestReviewFinalPassExactFolderMove(unittest.TestCase):
         self.assertTrue(os.path.isdir(d))
         self.assertTrue(os.path.islink(self.link_path))
 
+
+class TestReviewFinalPassFolderAllOrNothing(unittest.TestCase):
+    """Folder quarantine must be all or nothing, including after crashes."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+        os.environ["AGENTDUPES_HOME"] = os.path.join(self.root, ".agentdupes")
+        self.config = Config()
+        self.config.ensure_dirs()
+        self.home = os.path.join(self.root, "home")
+        write(self.home, "app/package.json", b'{"name":"app"}\n')
+        for i in range(1, 6):
+            write(self.home, f"app/node_modules/pkg/f{i}.js", f"file-{i}-data".encode() * 10)
+        self.empty_sub = os.path.join(self.home, "app/node_modules/empty_dir")
+        os.makedirs(self.empty_sub, exist_ok=True)
+        old = time.time() - 3 * 86400
+        for cur, _dirs, _files in os.walk(os.path.join(self.home, "app/node_modules")):
+            os.utime(cur, (old, old))
+
+    def tearDown(self) -> None:
+        os.environ.pop("AGENTDUPES_HOME", None)
+        self._tmp.cleanup()
+
+    def _approve_five(self):
+        from agentdupes.propose import bind_decisions
+        from agentdupes.types import APPROVE, Decision
+
+        session = Scanner().scan_roots([self.home])
+        build_proposals(session)
+        d = os.path.join(self.home, "app/node_modules")
+        proposal = next(p for p in session.proposals if p.paths == [d])
+        session.decisions.append(Decision(proposal_id=proposal.id,
+                                          proposal_digest=proposal.digest,
+                                          kind=APPROVE, timestamp=""))
+        session.confirmed_at = "2026-01-01T00:00:00Z"
+        approved, refusals = bind_decisions(session, session.decisions)
+        self.assertEqual(refusals, [])
+        self.assertEqual(len(approved), 5)
+        return d, approved
+
+    def test_third_of_five_files_failing_moves_none(self) -> None:
+        from agentdupes.executor import quarantine_approved
+
+        d, approved = self._approve_five()
+        # Mutate the 3rd of 5 files right before execution.
+        with open(approved[2].path, "ab") as fh:
+            fh.write(b"modified")
+        report = quarantine_approved(self.config, approved)
+        self.assertEqual(report.moved, [])
+        self.assertEqual(len(report.failed), 5)
+        for item in approved:
+            self.assertTrue(os.path.exists(item.path), item.path)
+
+    def test_save_batch_failure_after_rename_rolls_folder_back(self) -> None:
+        from unittest import mock
+        from agentdupes import executor as ex
+
+        d, approved = self._approve_five()
+        real_save = ex.save_batch
+        calls = {"n": 0}
+
+        def flaky_save(cfg, batch):
+            calls["n"] += 1
+            if calls["n"] >= 1:
+                raise OSError("simulated disk full writing manifest")
+            return real_save(cfg, batch)
+
+        with mock.patch.object(ex, "save_batch", side_effect=flaky_save):
+            report = ex.quarantine_approved(self.config, approved)
+
+        self.assertEqual(report.moved, [])
+        self.assertEqual(len(report.failed), 5)
+        self.assertTrue(os.path.isdir(d), "folder must be rolled back on manifest save failure")
+        self.assertTrue(os.path.isdir(self.empty_sub))
+        for item in approved:
+            self.assertTrue(os.path.exists(item.path), item.path)
+
+    def test_crash_after_atomic_rename_reconciles_in_verify_and_restore(self) -> None:
+        from agentdupes.executor import restore_batch, verify_batch
+        from agentdupes.manifest import fresh_batch
+
+        d, approved = self._approve_five()
+        batch = fresh_batch(self.config, approved)
+        fqroot = batch.entries[0].folder_quarantine_root
+        # Simulate crash right after os.rename(d, fqroot) before manifest update.
+        os.rename(d, fqroot)
+
+        v = verify_batch(self.config, batch.batch_id)
+        self.assertEqual(v["problems"], [])
+        self.assertEqual(len(v["interrupted"]), 5)
+        self.assertTrue(all(i["state"] == "moved-not-recorded" for i in v["interrupted"]))
+
+        restored = restore_batch(self.config, batch.batch_id)
+        self.assertEqual(restored.failed, [])
+        self.assertEqual(len(restored.restored), 5)
+        self.assertTrue(os.path.isdir(d))
+        self.assertTrue(os.path.isdir(self.empty_sub))
+        self.assertFalse(os.path.exists(fqroot))
+
+    def test_partial_folder_batch_flagged_by_verify_and_restored(self) -> None:
+        from agentdupes.executor import restore_batch, verify_batch
+        from agentdupes.manifest import fresh_batch, save_batch
+
+        d, approved = self._approve_five()
+        batch = fresh_batch(self.config, approved)
+        # Simulate a legacy/crashed partial move: 2 of 5 files moved individually,
+        # 3 left behind as failed.
+        for e in batch.entries:
+            e.folder_quarantine_root = ""
+        for e in batch.entries[:2]:
+            os.makedirs(os.path.dirname(e.quarantine_path), exist_ok=True)
+            os.rename(e.original_path, e.quarantine_path)
+            e.status = "moved"
+        for e in batch.entries[2:]:
+            e.status = "failed"
+            e.error = "simulated mid-folder failure"
+        save_batch(self.config, batch)
+
+        v = verify_batch(self.config, batch.batch_id)
+        self.assertTrue(
+            any("partial" in p.get("why", "").lower() for p in v["problems"]),
+            f"verify_batch must flag a partially moved folder, got: {v}",
+        )
+
+        restored = restore_batch(self.config, batch.batch_id)
+        self.assertEqual(restored.failed, [])
+        self.assertEqual(len(restored.restored), 2)
+        for item in approved:
+            self.assertTrue(os.path.exists(item.path), item.path)
+
 if __name__ == "__main__":
     unittest.main()
