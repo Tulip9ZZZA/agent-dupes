@@ -7,6 +7,7 @@ runs inside temporary directories, never the real home.
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import sys
@@ -1027,6 +1028,103 @@ class TestReviewP2MarkAtHeaderSize(unittest.TestCase):
                 svg = fh.read()
             self.assertNotIn("scale(0.02", svg,
                              f"{name} must not carry the word agent")
+
+
+class TestReviewP3OneSentence(unittest.TestCase):
+    """P3 item 15: one command runs the whole flow. It asks exactly one
+    question (which folders), scans, proposes, opens the swipe app in
+    the browser by itself, and after the human confirms it quarantines
+    and reports without another command to type."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="agentdupes-review15-")
+        self.root = self._tmp.name
+        os.environ["AGENTDUPES_HOME"] = os.path.join(self.root, "data")
+        Config().ensure_dirs()
+        self.home = make_fixture_home(self.root)
+        self.opened: list[str] = []
+        self.question_answer = "1"
+
+    def tearDown(self) -> None:
+        os.environ.pop("AGENTDUPES_HOME", None)
+        self._tmp.cleanup()
+
+    def _run(self) -> str:
+        import io
+        from unittest import mock
+
+        import agentdupes.cli as cli
+
+        import webbrowser
+
+        args = argparse.Namespace(roots=[], port=0, json=False, name="run",
+                                  json_sub=False)
+        # Choice 3 types the paths: only the fixture home is ever scanned,
+        # never the real home of whoever runs the tests.
+        answers = iter(["3", self.home])
+
+        def fake_open(url: str, *a, **kw) -> bool:
+            self.opened.append(url)
+            return True
+
+        out = io.StringIO()
+        with mock.patch("builtins.input", lambda *a: next(answers)), \
+                mock.patch.object(webbrowser, "open", fake_open), \
+                mock.patch("sys.stdout", out):
+            thread = threading.Thread(target=lambda: cli.cmd_run(args))
+            thread.start()
+            # Wait for the server to come up, then act like the human:
+            # swipe the installer card clean and confirm the review.
+            self._human_swipes()
+            thread.join(timeout=30)
+            self.assertFalse(thread.is_alive(), "cmd_run did not finish")
+        return out.getvalue()
+
+    def _human_swipes(self) -> None:
+        import json as jsonlib
+        import time as timemod
+        import urllib.request
+
+        url = ""
+        for _ in range(100):
+            if self.opened:
+                url = self.opened[0]
+                break
+            timemod.sleep(0.1)
+        self.assertTrue(url, "the swipe app URL was never opened")
+        base, token = url.split("?t=")
+        with urllib.request.urlopen(base + f"api/state?t={token}") as r:
+            state = jsonlib.load(r)
+        card = next(c for c in state["cards"] if c["kind"] == "single"
+                    and c["category"] == "installer")
+        req = urllib.request.Request(
+            base + f"api/decision?t={token}",
+            data=jsonlib.dumps({"kind": "approve",
+                                "proposal_ids": [{"id": card["id"],
+                                                  "digest": card["digest"]}]}).encode(),
+            headers={"Content-Type": "application/json"}, method="POST")
+        urllib.request.urlopen(req)
+        urllib.request.urlopen(urllib.request.Request(
+            base + f"api/confirm?t={token}", data=b"{}",
+            headers={"Content-Type": "application/json"}, method="POST"))
+
+    def test_run_asks_scans_opens_quarantines_and_reports(self) -> None:
+        import argparse  # noqa: F401  (kept for the namespace above)
+
+        output = self._run()
+        self.assertIn("which folders", output.lower(),
+                      "exactly one question about folders")
+        self.assertIn("quarantined", output.lower(),
+                      "the run quarantines after the human confirms")
+        self.assertIn("not free", output.lower(),
+                      "the report says quarantine does not free space yet")
+        self.assertIn("agentdupes purge", output,
+                      "the report prints the exact purge command")
+        self.assertIn("agentdupes restore", output,
+                      "the report prints the restore command")
+        moved_file = os.path.join(self.home, "Downloads/setup_tool.exe")
+        self.assertFalse(os.path.exists(moved_file),
+                         "the approved installer actually moved")
 
 
 if __name__ == "__main__":

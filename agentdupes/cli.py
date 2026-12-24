@@ -215,6 +215,96 @@ def cmd_serve(args) -> int:
     return 0
 
 
+FOLDER_QUESTION = """Which folders should I look at?
+  1 Downloads (default)
+  2 Downloads plus caches and build output in your home folder
+  3 Type the paths yourself
+Choose 1, 2 or 3: """
+
+
+def cmd_run(args) -> int:
+    """The one sentence entry point: scan, open the swipe app, and after
+    the human confirms, quarantine and report. No further commands."""
+    import threading
+    import time
+    import webbrowser
+    from http.server import ThreadingHTTPServer
+
+    from .propose import bind_decisions, build_proposals
+    from .server import Handler, SwipeServer
+
+    roots = [os.path.abspath(r) for r in args.roots]
+    if not roots:
+        # The one question this whole tool asks.
+        print(FOLDER_QUESTION, end="")
+        choice = (input("") or "1").strip() or "1"
+        home = os.path.expanduser("~")
+        if choice == "1":
+            roots = [os.path.join(home, "Downloads")]
+        elif choice == "2":
+            roots = [os.path.join(home, "Downloads"), home]
+        elif choice == "3":
+            raw = input("Paths, comma separated: ")
+            roots = [os.path.abspath(p.strip()) for p in raw.split(",") if p.strip()]
+        if not roots or not all(os.path.isdir(r) for r in roots):
+            print("no existing folder chosen, nothing to do")
+            return 1
+
+    scanner = Scanner()
+    session = scanner.scan_roots(roots)
+    build_proposals(session)
+    config = Config()
+    config.ensure_dirs()
+    session_path = os.path.join(config.session_dir, f"{args.name or 'run'}.json")
+    write_json_atomic(session_path, session.to_json(include_facts=True))
+
+    server = SwipeServer(session_path)
+
+    class Bound(ThreadingHTTPServer):
+        daemon_threads = True
+
+    httpd = Bound(("127.0.0.1", args.port), Handler)
+    Handler.app_server = server
+    port = httpd.server_address[1]
+    url = f"http://127.0.0.1:{port}/?t={server.token}"
+    print("Scanning done. Opening the swipe app in your browser.")
+    print(url)
+    print("Swipe, confirm the review, and this command finishes the rest.")
+    sys.stdout.flush()
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        webbrowser.open(url)
+    except Exception:
+        pass  # no browser here: the printed URL still works
+
+    try:
+        while not server.session.confirmed_at:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        httpd.shutdown()
+        print("Stopped before the review was confirmed: nothing moved.")
+        return 1
+    httpd.shutdown()
+
+    approved, refusals = bind_decisions(server.session, server.session.decisions)
+    for refusal in refusals:
+        print(f"refused: {refusal['proposal_id']}: {refusal['why']}", file=sys.stderr)
+    if not approved:
+        print("nothing was approved, nothing moved")
+        return 0
+    report = quarantine_approved(config, approved)
+    print(f"quarantined: {len(report.moved)} of {len(approved)} items")
+    for failure in report.failed:
+        print(f"failed: {failure['path']}: {failure['why']}")
+    if report.batch is not None:
+        print("Quarantine does not free disk space on the same drive yet.")
+        print(f"Restore everything: agentdupes restore {report.batch.batch_id}")
+        print(f"When you are sure, run yourself: agentdupes purge {report.batch.batch_id}")
+    if args.json:
+        _print(report.to_json())
+    return 0 if not report.failed else 1
+
+
 def cmd_smoke(args) -> int:
     from .smoke import run_smoke
 
@@ -283,6 +373,14 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("report", help="summary with approved totals", parents=[jp])
     p.add_argument("session", help="session JSON path")
     p.set_defaults(func=cmd_report)
+
+    p = sub.add_parser("run", help="scan, open the swipe app, quarantine "
+                                    "after the human confirms", parents=[jp])
+    p.add_argument("roots", nargs="*", default=[],
+                   help="folders to scan; asked interactively when empty")
+    p.add_argument("--name", default="run", help="session name")
+    p.add_argument("--port", type=int, default=0, help="port, 0 picks a free one")
+    p.set_defaults(func=cmd_run)
 
     p = sub.add_parser("smoke", help="end-to-end self test", parents=[jp])
     p.set_defaults(func=cmd_smoke)

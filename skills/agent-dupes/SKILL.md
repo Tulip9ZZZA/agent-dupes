@@ -30,6 +30,20 @@ Do not claim the whole flow is offline. It is not, unless the model is local.
 
 ## The flow
 
+0. **When the user says "clean up my computer"** (or similar), the short
+   path is one command:
+   ```
+   agentdupes run
+   ```
+   It asks the user exactly one question, which folders to look at, then
+   scans, builds proposals, opens the swipe app in the browser by itself,
+   and after the user confirms the review it quarantines and prints the
+   report, including the restore and purge commands. You do not need to
+   run the steps below unless the user wants you to investigate unknowns
+   first, or the user prefers to steer each step. If you do investigate
+   first, run `agentdupes gate` before serving so your explanation reaches
+   the cards, then serve the same session (step 4).
+
 1. **Ask which roots.** Offer exactly two starting choices, and say you can
    widen later if they want:
    - Downloads
@@ -118,6 +132,8 @@ Do not claim the whole flow is offline. It is not, unless the model is local.
 ## CLI quick reference
 
 ```
+agentdupes run <roots...>                 one sentence flow: scan, swipe app,
+                                          quarantine after confirm, report
 agentdupes scan <roots...> [--name S]     walk roots, save session, no judgment
 agentdupes propose <session>              rule proposals through the gate
 agentdupes gate <session> <proposals.json>  merge your proposals through the gate
