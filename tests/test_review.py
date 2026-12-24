@@ -861,5 +861,55 @@ class TestReviewP1LargeFilesVisible(unittest.TestCase):
         self.assertEqual(check["problems"], [])
 
 
+class TestReviewP1DragSwipe(unittest.TestCase):
+    """P1 item 9: the card supports pointer drag left, right and up,
+    using the same gated approve function as every other input path."""
+
+    APP = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                       "agentdupes", "app.html")
+
+    def setUp(self) -> None:
+        with open(self.APP, encoding="utf-8") as fh:
+            self.js = fh.read()
+
+    def _function_span(self, signature: str) -> tuple[int, int]:
+        start = self.js.find(signature)
+        self.assertNotEqual(start, -1, f"missing in app.html: {signature}")
+        depth = 0
+        begun = False
+        for i in range(start, len(self.js)):
+            if self.js[i] == "{":
+                depth += 1
+                begun = True
+            elif self.js[i] == "}":
+                depth -= 1
+                if begun and depth == 0:
+                    return start, i + 1
+        self.fail("unbalanced braces in app.html")
+
+    def test_drag_handler_exists_and_captures_the_pointer(self) -> None:
+        self.assertIn("function endDrag", self.js)
+        self.assertIn("setPointerCapture", self.js)
+        self.assertIn("pointercancel", self.js,
+                      "a cancelled drag must not decide anything")
+
+    def test_drag_right_goes_through_request_approve(self) -> None:
+        start, end = self._function_span("function endDrag")
+        body = self.js[start:end]
+        self.assertIn('requestApprove("drag")', body,
+                      "a right drag approves through the one gated function")
+
+    def test_drag_left_and_up_decide_keep_and_later(self) -> None:
+        start, end = self._function_span("function endDrag")
+        body = self.js[start:end]
+        self.assertIn('decide("keep")', body, "a left drag keeps")
+        self.assertIn('decide("later")', body, "an up drag decides later")
+
+    def test_drag_below_threshold_springs_back(self) -> None:
+        start, end = self._function_span("function endDrag")
+        body = self.js[start:end]
+        self.assertIn("DRAG_THRESHOLD", body)
+
+
 if __name__ == "__main__":
     unittest.main()

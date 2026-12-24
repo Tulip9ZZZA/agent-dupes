@@ -92,6 +92,7 @@
     transition: transform .28s ease, opacity .28s ease;
     will-change: transform;
     user-select: none;
+    touch-action: pan-y;
   }
   .card[data-slot="0"] { position: relative; z-index: 2; }
   .card[data-slot="1"] { z-index: 1; transform: translateY(10px) scale(.97); opacity: .6; }
@@ -211,7 +212,7 @@
 </div>
 <div class="hint" id="hint" hidden>
   <kbd>&larr;</kbd> keep &nbsp; <kbd>&uarr;</kbd> later &nbsp; <kbd>&rarr;</kbd> clean &nbsp;
-  <kbd>u</kbd> undo &nbsp; <kbd>r</kbd> review
+  or drag the card &nbsp; <kbd>u</kbd> undo &nbsp; <kbd>r</kbd> review
 </div>
 
 <script>
@@ -442,7 +443,9 @@
     stage.hidden = false;
     actions.hidden = false;
     hint.hidden = false;
-    stage.appendChild(buildCard(current, "0"));
+    var topCard = buildCard(current, "0");
+    attachDrag(topCard);
+    stage.appendChild(topCard);
     var upcoming = queue[1];
     if (upcoming && !reducedMotion) {
       stage.appendChild(buildCard(upcoming, "1"));
@@ -528,6 +531,57 @@
       ? "press the right arrow again within 3 seconds to approve this Inspect item"
       : "press Clean again within 3 seconds to approve this Inspect item");
     return false;
+  }
+
+  // -- drag to swipe -----------------------------------------------------
+  // Drag the card itself: left keeps, right cleans, up decides later.
+  // The right drag goes through requestApprove like every other input,
+  // so an Inspect card can never be approved by a fling; it springs
+  // back and arms the press-again step instead.
+  var drag = null;
+  var DRAG_THRESHOLD = 90;   // px, below this the card springs back
+
+  function attachDrag(cardEl) {
+    cardEl.addEventListener("pointerdown", function (ev) {
+      if (drag) return;
+      if (ev.target.closest("summary, button, a, code, kbd")) return;
+      if (ev.pointerType === "mouse" && ev.button !== 0) return;
+      drag = { el: cardEl, x: ev.clientX, y: ev.clientY, decided: false };
+      try { cardEl.setPointerCapture(ev.pointerId); } catch (e) {}
+      cardEl.classList.add("dragging");
+    });
+    cardEl.addEventListener("pointermove", function (ev) {
+      if (!drag || drag.el !== cardEl || drag.decided) return;
+      var dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
+      cardEl.style.transform = "translate(" + dx + "px," + dy +
+        "px) rotate(" + (dx / 18) + "deg)";
+    });
+    cardEl.addEventListener("pointerup", endDrag);
+    cardEl.addEventListener("pointercancel", function (ev) {
+      if (!drag || drag.el !== cardEl) return;
+      cardEl.classList.remove("dragging");
+      cardEl.style.transform = "";
+      drag = null;   // cancelled gestures decide nothing
+    });
+  }
+
+  function endDrag(ev) {
+    if (!drag || drag.el !== ev.currentTarget) return;
+    var el = drag.el;
+    var dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
+    var horizontal = Math.abs(dx) > Math.abs(dy);
+    el.classList.remove("dragging");
+    el.style.transform = "";
+    drag.decided = true;
+    drag = null;
+    if (horizontal && dx > DRAG_THRESHOLD) {
+      requestApprove("drag");
+    } else if (horizontal && dx < -DRAG_THRESHOLD) {
+      decide("keep");
+    } else if (!horizontal && dy < -DRAG_THRESHOLD) {
+      decide("later");
+    }
+    // Below threshold or a diagonal: nothing decided, card springs back.
   }
 
   function undo() {
