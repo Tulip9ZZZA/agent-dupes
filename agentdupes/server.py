@@ -29,6 +29,7 @@ from .types import (
     LATER,
     DECISION_KINDS,
     Decision,
+    Proposal,
     ScanSession,
     write_json_atomic,
 )
@@ -304,27 +305,31 @@ class SwipeServer:
         handler.send_error(404, "not found")
 
     def _api_decision(self, handler: "Handler", body: dict) -> None:
-        proposal_id = str(body.get("proposal_id", ""))
         kind = str(body.get("kind", ""))
         if kind not in DECISION_KINDS:
             return handler.send_error(400, "unknown decision kind")
+        listed = body.get("proposal_ids")
+        if not isinstance(listed, list) or not listed:
+            return handler.send_error(
+                400, "proposal_ids must be a list of {id, digest} from the card")
 
         with self.lock:
-            known_ids = {p.id for p in self.session.proposals}
-            group_ids: dict[str, str] = {}
-            for p in self.session.proposals:
-                if p.group:
-                    group_ids[f"group-{p.group}"] = p.id
-            # Group cards decide several rule proposals at once.
-            if proposal_id.startswith("group-"):
-                if proposal_id not in group_ids:
+            by_id = {p.id: p for p in self.session.proposals}
+            # Decide exactly the ids and digests listed on the card, never
+            # a wider set. A group card carries every proposal id and
+            # digest it covers; anything not listed stays undecided, so a
+            # Safe group card can never approve a raised Inspect item.
+            targets: list[Proposal] = []
+            for entry in listed:
+                if not isinstance(entry, dict):
+                    return handler.send_error(400, "bad proposal entry")
+                proposal = by_id.get(str(entry.get("id", "")))
+                if proposal is None:
                     return handler.send_error(400, "unknown proposal")
-                targets = [p for p in self.session.proposals
-                           if p.group == proposal_id[len("group-"):]]
-            else:
-                if proposal_id not in known_ids:
-                    return handler.send_error(400, "unknown proposal")
-                targets = [p for p in self.session.proposals if p.id == proposal_id]
+                if str(entry.get("digest", "")) != proposal.digest:
+                    return handler.send_error(
+                        400, "proposal changed since the card was drawn")
+                targets.append(proposal)
 
             existing = {d.proposal_id for d in self.session.decisions}
             stamp = _now_iso()

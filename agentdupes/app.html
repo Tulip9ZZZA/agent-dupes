@@ -475,7 +475,13 @@
     if (!current) return;
     var card = current;
     var direction = { approve: "right", keep: "left", later: "up" }[kind];
-    api("/api/decision", { proposal_id: card.id, kind: kind }).then(function (s) {
+    // Decide exactly what the card listed. A group card carries every
+    // proposal id and digest it covers; the server refuses anything else,
+    // so a Safe group card can never approve a hidden Inspect item.
+    var ids = card.kind === "group"
+      ? card.proposal_ids
+      : [{ id: card.id, digest: card.digest }];
+    api("/api/decision", { kind: kind, proposal_ids: ids }).then(function (s) {
       state = s;
       approvedTotals();
       say(cardTitle(card) + ": " + ({ approve: "will be cleaned after you confirm",

@@ -232,7 +232,9 @@ class SwipeServerTests(unittest.TestCase):
 
         req = urllib.request.Request(
             self.base + f"/api/decision?t={token}",
-            data=json.dumps({"proposal_id": card["id"], "kind": "approve"}).encode(),
+            data=json.dumps({"kind": "approve",
+                             "proposal_ids": [{"id": card["id"],
+                                               "digest": card["digest"]}]}).encode(),
             headers={"Content-Type": "application/json"}, method="POST")
         with urllib.request.urlopen(req) as r:
             after = json.loads(r.read())
@@ -245,7 +247,9 @@ class SwipeServerTests(unittest.TestCase):
         token = self.server.token
         req = urllib.request.Request(
             self.base + f"/api/decision?t={token}",
-            data=json.dumps({"proposal_id": "nope", "kind": "approve"}).encode(),
+            data=json.dumps({"kind": "approve",
+                             "proposal_ids": [{"id": "nope",
+                                               "digest": "0" * 64}]}).encode(),
             headers={"Content-Type": "application/json"}, method="POST")
         try:
             urllib.request.urlopen(req)
@@ -261,7 +265,8 @@ class SwipeServerTests(unittest.TestCase):
         if group:
             req = urllib.request.Request(
                 self.base + f"/api/decision?t={token}",
-                data=json.dumps({"proposal_id": group["id"], "kind": "approve"}).encode(),
+                data=json.dumps({"kind": "approve",
+                                 "proposal_ids": group["proposal_ids"]}).encode(),
                 headers={"Content-Type": "application/json"}, method="POST")
             with urllib.request.urlopen(req) as r:
                 after = json.loads(r.read())
