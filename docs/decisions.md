@@ -112,3 +112,17 @@ in this order: the session JSON size (indent 2 plus full facts is what makes
 gate on very large duplicate proposals. Both are measured, neither is
 urgent for a real home, where a scan covers a chosen root and not the
 whole disk.
+
+## 2026-12-24: P3 status: one sentence flow shipped, folder item left as a patch
+
+P3-15 (agentdupes run, the one sentence flow) is done with an end to end
+test over real HTTP. P3-16 (folders as one item) was implemented across
+rules, propose, policy, bind, executor and the swipe cards, but its six
+tests still failed when the step budget ran out, so instead of committing
+a half working feature the whole experiment is preserved as
+docs/p3-16-wip.patch and the tree stays at the last all green state. The
+likely remaining bug is in the folder claim logic, not in the safety
+layers. P3-17 (deeper investigation), P3-18 (plain words everywhere) and
+P3-19 (honest finish screen) were not started, in the order the review
+required. They continue from the patch and this log in a follow-up
+session.
