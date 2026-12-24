@@ -1,0 +1,17 @@
+<svg viewBox="0 0 460 132" xmlns="http://www.w3.org/2000/svg" aria-label="AgentDupes lockup">
+  <title>AgentDupes: twin file cards, one keeper, the agent under them</title>
+  <g transform="translate(2 2) scale(1.0)">
+    <rect x="24" y="10" width="36" height="50" rx="7" fill="#3D5A80"/>
+    <rect x="38" y="18" width="36" height="50" rx="7" fill="#142821" stroke="#ffffff" stroke-width="4.5"/>
+    <rect x="41" y="18" width="14" height="10" rx="4" fill="#D95B2B"/>
+    <g fill="#142821">
+      <path transform="translate(11.35 102) scale(0.02400 -0.02400)" d="M274 566Q333 566 378 542Q422 518 446 479V558H617V0H446V79Q421 40 376 16Q332 -8 273 -8Q205 -8 149 28Q93 63 60 128Q28 194 28 280Q28 366 60 431Q93 496 149 531Q205 566 274 566ZM324 417Q273 417 238 380Q202 344 202 280Q202 216 238 178Q273 141 324 141Q375 141 410 178Q446 215 446 279Q446 343 410 380Q375 417 324 417Z"/>
+      <path transform="translate(27.65 102) scale(0.02400 -0.02400)" d="M446 479V558H617V1Q617 -76 586 -138Q556 -201 494 -238Q431 -275 338 -275Q214 -275 137 -216Q60 -158 49 -58H218Q226 -90 256 -108Q286 -127 330 -127Q383 -127 414 -96Q446 -66 446 1V80Q421 41 377 16Q333 -8 274 -8Q205 -8 149 28Q93 63 60 128Q28 194 28 280Q28 366 60 431Q93 496 149 531Q205 566 274 566Q333 566 378 542Q422 518 446 479ZM324 417Q273 417 238 380Q202 344 202 280Q202 216 238 178Q273 141 324 141Q375 141 410 178Q446 215 446 279Q446 343 410 380Q375 417 324 417Z"/>
+      <path transform="translate(43.94 102) scale(0.02400 -0.02400)" d="M585 238H198Q202 186 232 158Q261 131 304 131Q368 131 393 185H575Q561 130 524 86Q488 42 433 17Q378 -8 310 -8Q228 -8 164 27Q100 62 64 127Q28 192 28 279Q28 366 64 431Q99 496 163 531Q227 566 310 566Q391 566 454 532Q517 498 552 435Q588 372 588 288Q588 264 585 238ZM413 333Q413 377 383 403Q353 429 308 429Q265 429 236 404Q206 379 199 333Z"/>
+      <path transform="translate(58.73 102) scale(0.02400 -0.02400)" d="M617 326V0H447V303Q447 359 418 390Q389 421 340 421Q291 421 262 390Q233 359 233 303V0H62V558H233V484Q259 521 303 542Q347 564 402 564Q500 564 558 500Q617 437 617 326Z"/>
+      <path transform="translate(74.90 102) scale(0.02400 -0.02400)" d="M373 145V0H286Q193 0 141 46Q89 91 89 194V416H21V558H89V694H260V558H372V416H260V192Q260 167 272 156Q284 145 312 145Z"/>
+    </g>
+  </g>
+  <text x="128" y="52" fill="#142821" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="44" font-weight="750" letter-spacing="0.5">Agent<tspan fill="#3D5A80">Dupes</tspan></text>
+  <text x="130" y="80" fill="#5B6B63" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="15" letter-spacing="0.3">You swipe. Code quarantines. Everything comes back.</text>
+</svg>

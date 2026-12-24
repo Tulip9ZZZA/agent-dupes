@@ -52,6 +52,14 @@ def _fmt_bytes(n: int) -> str:
     return f"{n:.1f} TB"
 
 
+GROUP_REASONS = {
+    "caches": "caches and package stores: apps and package managers rebuild these by themselves",
+    "builds": "build output and environments: the next build or install recreates them",
+    "installers": "installers and disk images in Downloads",
+    "duplicates": "exact duplicate copies of files you keep",
+}
+
+
 def build_cards(session: ScanSession) -> list[dict]:
     """Swipe cards from gate-approved proposals.
 
@@ -83,8 +91,21 @@ def build_cards(session: ScanSession) -> list[dict]:
 
         if proposal.category == "duplicate":
             keeper_path = _duplicate_keeper(session, proposal)
-            for item in items:
-                item["keeper"] = item["path"] == keeper_path
+            if keeper_path:
+                keeper_fact = session.fact_for(keeper_path)
+                if keeper_fact is not None:
+                    items.insert(0, {
+                        "path": keeper_fact.path,
+                        "name": os.path.basename(keeper_fact.path),
+                        "size": keeper_fact.size,
+                        "size_text": _fmt_bytes(keeper_fact.size),
+                        "is_image": os.path.splitext(keeper_fact.path)[1].lower()
+                                    in _THUMB_EXTS and keeper_fact.size <= _THUMB_MAX_BYTES,
+                        "keeper": True,
+                        "note": keeper_fact.note,
+                    })
+            # Items built above default to keeper False; the keeper panel
+            # inserted first carries the orange tab.
             cards.append({
                 "id": proposal.id,
                 "digest": proposal.digest,
@@ -97,8 +118,9 @@ def build_cards(session: ScanSession) -> list[dict]:
                 "evidence": proposal.evidence,
                 "items": items,
                 "keeper": keeper_path,
-                "total_size": sum(i["size"] for i in items),
-                "total_size_text": _fmt_bytes(sum(i["size"] for i in items)),
+                "total_size": sum(i["size"] for i in items if not i["keeper"]),
+                "total_size_text": _fmt_bytes(
+                    sum(i["size"] for i in items if not i["keeper"])),
             })
             continue
 
@@ -109,8 +131,8 @@ def build_cards(session: ScanSession) -> list[dict]:
                 "digest": "",
                 "kind": "group",
                 "tier": proposal.tier,
-                "category": proposal.category,
-                "reason": proposal.reason,
+                "category": key,
+                "reason": GROUP_REASONS.get(key, proposal.reason),
                 "what_breaks": proposal.what_breaks,
                 "how_to_restore": proposal.how_to_restore,
                 "evidence": [],
@@ -152,11 +174,16 @@ def build_cards(session: ScanSession) -> list[dict]:
 
 
 def _duplicate_keeper(session: ScanSession, proposal) -> str:
-    """Keeper of a duplicate proposal: the oldest copy not being proposed."""
+    """Keeper of a duplicate proposal: the oldest copy in the SAME group
+    that is not itself being proposed."""
+    first = session.fact_for(proposal.paths[0]) if proposal.paths else None
+    if first is None or not first.duplicate_group:
+        return ""
     best_path, best_key = "", None
     for fact in session.facts.values():
-        if fact.is_duplicate and fact.duplicate_group and fact.kind == "file" \
-                and not fact.note and fact.path not in proposal.paths:
+        if fact.is_duplicate and fact.duplicate_group == first.duplicate_group \
+                and fact.kind == "file" and not fact.note \
+                and fact.path not in proposal.paths:
             key = (fact.mtime_ns, len(fact.path))
             if best_key is None or key < best_key:
                 best_path, best_key = fact.path, key

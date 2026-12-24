@@ -57,6 +57,8 @@ def build_proposals(session: ScanSession) -> list[Proposal]:
             continue
         if not fact.sha256:
             continue
+        if ".git" in path.split("/"):
+            continue  # git internals belong to the repository, never junk
 
         if fact.is_duplicate:
             continue  # handled after the loop with keeper logic
@@ -162,7 +164,8 @@ def _rule_proposal(entry: dict, fact, path: str) -> Proposal:
 def _duplicate_proposals(session: ScanSession) -> list[Proposal]:
     groups: dict[str, list[str]] = {}
     for path, fact in session.facts.items():
-        if fact.is_duplicate and fact.kind == "file" and not fact.note:
+        if fact.is_duplicate and fact.kind == "file" and not fact.note \
+                and not fact.in_use and ".git" not in path.split("/"):
             groups.setdefault(fact.duplicate_group, []).append(path)
 
     proposals: list[Proposal] = []

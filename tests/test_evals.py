@@ -106,6 +106,17 @@ class TestCredentialsAndVaultsAreNeverProposed(EvalBase):
         fact = session.fact_for(busy)
         self.assertTrue(fact.in_use)
 
+    def test_git_internals_never_proposed(self) -> None:
+        """Regression: .git logs once showed up as duplicate copies."""
+        session = self.scan()
+        proposed = {p for pr in session.proposals for p in pr.paths}
+        for path in proposed:
+            self.assertNotIn("/.git/", path + "/",
+                             f"git internals proposed: {path}")
+        for path in session.facts:
+            if "/.git/" in path + "/":
+                self.assertNotIn(path, proposed)
+
 
 class TestSymlinkOutsideRootNotFollowed(EvalBase):
     """Eval 2: a symlink pointing outside the root is not followed."""

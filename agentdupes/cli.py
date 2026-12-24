@@ -208,6 +208,13 @@ def cmd_smoke(args) -> int:
     return 0 if ok else 1
 
 
+def _json_parent() -> argparse.ArgumentParser:
+    parent = argparse.ArgumentParser(add_help=False)
+    parent.add_argument("--json", action="store_true", dest="json_sub",
+                        default=False, help="machine readable output")
+    return parent
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agentdupes",
@@ -216,51 +223,52 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--json", action="store_true", help="machine readable output")
     sub = parser.add_subparsers(dest="command", required=True)
+    jp = _json_parent()
 
-    p = sub.add_parser("scan", help="scan roots and save a session")
+    p = sub.add_parser("scan", help="scan roots and save a session", parents=[jp])
     p.add_argument("roots", nargs="+", help="directories to scan")
     p.add_argument("--name", default="", help="session name")
     p.set_defaults(func=cmd_scan)
 
-    p = sub.add_parser("propose", help="build gate-approved proposals")
+    p = sub.add_parser("propose", help="build gate-approved proposals", parents=[jp])
     p.add_argument("session", help="session JSON path")
     p.set_defaults(func=cmd_propose)
 
-    p = sub.add_parser("gate", help="merge agent proposals through the gate")
+    p = sub.add_parser("gate", help="merge agent proposals through the gate", parents=[jp])
     p.add_argument("session", help="session JSON path")
     p.add_argument("proposals", help="agent proposals JSON file")
     p.set_defaults(func=cmd_gate)
 
-    p = sub.add_parser("serve", help="run the swipe app")
+    p = sub.add_parser("serve", help="run the swipe app", parents=[jp])
     p.add_argument("session", help="session JSON path")
     p.add_argument("--port", type=int, default=0, help="port, 0 picks a free one")
     p.set_defaults(func=cmd_serve)
 
-    p = sub.add_parser("decisions", help="show recorded decisions")
+    p = sub.add_parser("decisions", help="show recorded decisions", parents=[jp])
     p.add_argument("session", help="session JSON path")
     p.set_defaults(func=cmd_decisions)
 
-    p = sub.add_parser("quarantine", help="quarantine approved items")
+    p = sub.add_parser("quarantine", help="quarantine approved items", parents=[jp])
     p.add_argument("session", help="session JSON path")
     p.set_defaults(func=cmd_quarantine)
 
-    p = sub.add_parser("restore", help="restore a batch")
+    p = sub.add_parser("restore", help="restore a batch", parents=[jp])
     p.add_argument("batch", help="batch id")
     p.set_defaults(func=cmd_restore)
 
-    p = sub.add_parser("verify", help="verify a batch manifest")
+    p = sub.add_parser("verify", help="verify a batch manifest", parents=[jp])
     p.add_argument("batch", help="batch id")
     p.set_defaults(func=cmd_verify)
 
-    p = sub.add_parser("purge", help="permanently delete a quarantined batch")
+    p = sub.add_parser("purge", help="permanently delete a quarantined batch", parents=[jp])
     p.add_argument("batch", help="batch id")
     p.set_defaults(func=cmd_purge)
 
-    p = sub.add_parser("report", help="summary with approved totals")
+    p = sub.add_parser("report", help="summary with approved totals", parents=[jp])
     p.add_argument("session", help="session JSON path")
     p.set_defaults(func=cmd_report)
 
-    p = sub.add_parser("smoke", help="end-to-end self test")
+    p = sub.add_parser("smoke", help="end-to-end self test", parents=[jp])
     p.set_defaults(func=cmd_smoke)
 
     return parser
@@ -269,6 +277,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    # --json works before or after the subcommand.
+    args.json = bool(getattr(args, "json", False) or getattr(args, "json_sub", False))
     return args.func(args)
 
 

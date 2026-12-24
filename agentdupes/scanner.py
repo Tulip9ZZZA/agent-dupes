@@ -220,6 +220,10 @@ class Scanner:
     # Context helpers
     # ------------------------------------------------------------------
 
+    def _git_internals(self, path: str) -> bool:
+        """True for anything inside a .git directory."""
+        return ".git" in path.replace("\\", "/").split("/")
+
     def _git_state(self, path: str) -> str:
         repo = find_repo_root(path)
         if not repo:
@@ -244,12 +248,16 @@ class Scanner:
         """Group regular files by digest. The digest is already computed.
 
         One inode with several hardlinks is one copy, not several, so the
-        grouping is by device and inode first, content second.
+        grouping is by device and inode first, content second. Git internals
+        and in-use files never join duplicate groups.
         """
         by_digest: dict[str, list[str]] = {}
         for path, fact in session.facts.items():
-            if fact.kind == "file" and fact.sha256 and not fact.note:
-                by_digest.setdefault(fact.sha256, []).append(path)
+            if fact.kind != "file" or fact.sha256 == "" or fact.note or fact.in_use:
+                continue
+            if self._git_internals(path):
+                continue
+            by_digest.setdefault(fact.sha256, []).append(path)
 
         for digest, paths in by_digest.items():
             if len(paths) < 2:

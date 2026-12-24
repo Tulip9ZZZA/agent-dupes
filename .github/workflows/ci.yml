@@ -1,0 +1,48 @@
+name: ci
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install git (fixture repos need it)
+        if: runner.os == 'macos' || runner.os == 'ubuntu'
+        run: |
+          git --version || brew install git || sudo apt-get update && sudo apt-get install -y git
+      - name: Configure git identity for fixture repos
+        run: |
+          git config --global user.email fixture@local
+          git config --global user.name fixture
+          git config --global init.defaultBranch main
+      - name: Safety evals and unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Smoke, end to end in temp dirs
+        run: python -m agentdupes.cli smoke
+      - name: Installer is valid bash
+        if: runner.os != 'windows'
+        run: bash -n install.sh
+      - name: Install from clean state and smoke again
+        if: runner.os == 'ubuntu'
+        run: |
+          mkdir -p /tmp/fresh-home
+          HOME=/tmp/fresh-home ./install.sh
+          HOME=/tmp/fresh-home /tmp/fresh-home/.local/bin/agentdupes smoke
+          test -d /tmp/fresh-home/.claude/skills/agent-dupes
+          test -f /tmp/fresh-home/.claude/skills/agent-dupes/SKILL.md
+      - name: No em-dashes or en-dashes in tracked text
+        if: runner.os == 'ubuntu'
+        run: |
+          ! grep -rPn --include='*.py' --include='*.md' --include='*.html' --include='*.sh' --include='*.json' -e '\x{2013}|\x{2014}' . --exclude-dir=.git

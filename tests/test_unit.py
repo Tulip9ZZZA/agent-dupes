@@ -274,6 +274,28 @@ class SwipeServerTests(unittest.TestCase):
                 undone = json.loads(r.read())
             self.assertNotIn(group["id"], undone["decided_cards"])
 
+    def test_duplicate_keeper_is_from_same_group(self) -> None:
+        """Regression: a duplicate card once showed a keeper from another
+        duplicate group. The keeper must share the content digest."""
+        session = ScanSession.load(self.session_path)
+        from agentdupes.server import build_cards
+
+        cards = build_cards(session)
+        for card in cards:
+            if card["kind"] != "duplicate":
+                continue
+            groups = set()
+            for item in card["items"]:
+                fact = session.fact_for(item["path"])
+                groups.add(fact.duplicate_group)
+            self.assertEqual(len(groups), 1,
+                             f"card mixes duplicate groups: {groups}")
+            keeper = next(i for i in card["items"] if i["keeper"])
+            # The keeper is not one of the items being moved.
+            for item in card["items"]:
+                if not item["keeper"]:
+                    self.assertNotEqual(item["path"], keeper["path"])
+
     def test_thumb_whitelist(self) -> None:
         token = self.server.token
         png = os.path.join(self.home, "Pictures/vacation.png")
