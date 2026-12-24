@@ -66,6 +66,20 @@ def cmd_scan(args) -> int:
     return 0
 
 
+def _unexamined_lines(entries: list) -> list[str]:
+    """Plain lines for unexamined entries, dicts or legacy strings."""
+    lines = []
+    for u in entries:
+        if isinstance(u, dict):
+            size = f" ({u.get('size', 0)} bytes)" if u.get("size") else ""
+            subject = u.get("path") or u.get("note", "")
+            lines.append(f"{subject}{size}: {u.get('note', '')}"
+                         if u.get("path") else f"{u.get('note', '')}{size}")
+        else:
+            lines.append(str(u))
+    return lines
+
+
 def cmd_propose(args) -> int:
     session = _load_session(args.session)
     from .propose import build_proposals
@@ -86,7 +100,7 @@ def cmd_propose(args) -> int:
                 print(f"          evidence: {'; '.join(p.evidence)}")
         if session.unexamined:
             print("unexamined:")
-            for line in session.unexamined:
+            for line in _unexamined_lines(session.unexamined):
                 print(f"  {line}")
     return 0
 

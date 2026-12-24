@@ -163,6 +163,8 @@
   .review ul { list-style: none; margin: 12px 0; padding: 0; max-height: 40vh; overflow: auto; }
   .review li { padding: 7px 0; border-bottom: 1px dashed var(--line); font-size: 14px; }
   .review li .sz { float: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .review ul.unseen { max-height: 200px; }
+  .review ul.unseen li { font-size: 12px; color: var(--muted); word-break: break-all; }
   .review .row { display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
   #btn-confirm { background: var(--orange); border-color: var(--orange); color: #fff;
                  border-radius: 12px; padding: 12px 18px; font-weight: 800; flex: 1; }
@@ -647,6 +649,29 @@
       ul.appendChild(li);
     });
     review.appendChild(ul);
+
+    // What the investigation never reached, with sizes, as promised.
+    var unseen = state.unexamined || [];
+    if (unseen.length) {
+      var unseenTotal = 0;
+      unseen.forEach(function (u) { unseenTotal += (u.size || 0); });
+      var unseenBox = document.createElement("details");
+      var unseenSummary = document.createElement("summary");
+      unseenSummary.textContent = "Not examined: " + unseen.length +
+        " entries, " + fmt(unseenTotal);
+      unseenBox.appendChild(unseenSummary);
+      var unseenList = document.createElement("ul");
+      unseenList.className = "unseen";
+      unseen.forEach(function (u) {
+        var li = document.createElement("li");
+        li.textContent = u.path
+          ? u.path + " (" + fmt(u.size || 0) + ")"
+          : u.note + " (" + fmt(u.size || 0) + ")";
+        unseenList.appendChild(li);
+      });
+      unseenBox.appendChild(unseenList);
+      review.appendChild(unseenBox);
+    }
 
     var row = document.createElement("div");
     row.className = "row";

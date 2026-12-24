@@ -111,7 +111,9 @@ def build_proposals(session: ScanSession) -> list[Proposal]:
         )
         proposals.append(proposal)
 
-    # Unknown small files above 1 MiB: grouped into one Inspect card.
+    # Unknown small files above 1 MiB: grouped into one Inspect card while
+    # the total stays inside the budget. Over the budget they are listed
+    # one by one with sizes, so nothing silently disappears.
     total_small = sum(session.facts[p].size for p in unknown_small)
     if unknown_small and total_small <= UNKNOWN_BUDGET_BYTES:
         proposal = Proposal(
@@ -128,16 +130,21 @@ def build_proposals(session: ScanSession) -> list[Proposal]:
         )
         proposals.append(proposal)
     elif unknown_small:
-        session.unexamined.append(
-            f"{len(unknown_small)} small unidentified files "
-            f"({total_small} bytes) were not examined"
-        )
+        for path in sorted(unknown_small, key=lambda p: -session.facts[p].size):
+            fact = session.facts[path]
+            session.unexamined.append({
+                "path": path,
+                "size": fact.size,
+                "note": "unknown small file, not examined",
+            })
 
     if tiny:
-        session.unexamined.append(
-            f"{len(tiny)} files under 1 MiB with no rule classification "
-            "were not examined"
-        )
+        session.unexamined.append({
+            "path": "",
+            "size": sum(session.facts[p].size for p in tiny),
+            "note": f"{len(tiny)} files under 1 MiB with no rule "
+                    "classification were not examined",
+        })
 
     # Run every rule proposal through the same gate the agent faces.
     gated: list[Proposal] = []

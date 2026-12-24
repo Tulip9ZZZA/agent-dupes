@@ -479,7 +479,16 @@ class ScanSession:
             str(k): [str(v) for v in vals]
             for k, vals in (data.get("dir_markers") or {}).items()
         }
-        session.unexamined = [str(u) for u in (data.get("unexamined") or [])]
+        for u in (data.get("unexamined") or []):
+            if isinstance(u, dict):
+                session.unexamined.append({
+                    "path": str(u.get("path", "")),
+                    "size": int(u.get("size", 0)),
+                    "note": str(u.get("note", "")),
+                })
+            else:
+                # Older string entries stay readable as data.
+                session.unexamined.append({"path": "", "size": 0, "note": str(u)})
         session.confirmed_at = str(data.get("confirmed_at", ""))
         for p in data.get("proposals", []):
             session.proposals.append(Proposal.from_json(p))

@@ -911,5 +911,57 @@ class TestReviewP1DragSwipe(unittest.TestCase):
         self.assertIn("DRAG_THRESHOLD", body)
 
 
+class TestReviewP1UnexaminedVisible(unittest.TestCase):
+    """P1 item 10: unknown small files used to vanish into one aggregate
+    unexamined line once they totalled over the budget. They must be
+    listed with their sizes, and the app must show what was not
+    examined."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="agentdupes-review10-")
+        self.root = self._tmp.name
+        os.environ["AGENTDUPES_HOME"] = os.path.join(self.root, "data")
+        Config().ensure_dirs()
+        home = os.path.join(self.root, "home")
+        # 11 unknown 5 MB files with distinct content: 55 MB total, over
+        # the 50 MB budget.
+        self.paths = []
+        for i in range(11):
+            self.paths.append(write(home, f"Data/unknown_{i:02}.xyz",
+                                    bytes([i + 1]) * (5 * 1024 * 1024)))
+        self.home = home
+        self.session = Scanner().scan_roots([home])
+        build_proposals(self.session)
+
+    def tearDown(self) -> None:
+        os.environ.pop("AGENTDUPES_HOME", None)
+        self._tmp.cleanup()
+
+    def test_over_budget_small_files_are_listed_individually(self) -> None:
+        listed = {u["path"]: u for u in self.session.unexamined if u.get("path")}
+        for path in self.paths:
+            self.assertIn(path, listed, f"{path} must be listed as unexamined")
+            self.assertEqual(listed[path]["size"], 5 * 1024 * 1024)
+            self.assertTrue(listed[path]["note"])
+
+    def test_the_session_round_trips_the_list(self) -> None:
+        self.session.save(os.path.join(self.root, "round.json"))
+        loaded = ScanSession.load(os.path.join(self.root, "round.json"))
+        listed = {u["path"] for u in loaded.unexamined if u.get("path")}
+        for path in self.paths:
+            self.assertIn(path, listed)
+
+    def test_the_app_shows_what_was_not_examined_with_sizes(self) -> None:
+        app = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                           "agentdupes", "app.html")
+        with open(app, encoding="utf-8") as fh:
+            js = fh.read()
+        self.assertIn("unexamined", js,
+                      "the review screen must render the unexamined list")
+        self.assertIn("Not examined", js,
+                      "the review screen must name the section")
+        self.assertIn("u.size", js, "each entry shows its size")
+
+
 if __name__ == "__main__":
     unittest.main()
