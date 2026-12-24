@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -96,10 +97,62 @@ class Floors(unittest.TestCase):
         tier, _ = floor_tier(fact("/r/f.bin", cloud_synced=True))
         self.assertEqual(tier, "inspect")
 
-    def test_regenerable_file_can_be_safe(self) -> None:
-        tier, why = floor_tier(fact("/home/u/.cache/pip/wheel.whl"))
-        self.assertEqual(tier, "safe")
-        self.assertEqual(why, "")
+    def test_unknown_extension_floors_inspect_not_safe(self) -> None:
+        """Inverted floor (review P0-3): an unknown content type never
+        floors at Safe. Safe needs a proof, which only the gate accepts
+        from code: a matching rule or a verified duplicate."""
+        tier, why = floor_tier(fact("/home/u/Mixed/thesis.tex"))
+        self.assertEqual(tier, "inspect")
+        self.assertTrue(why)
+        tier, why = floor_tier(fact("/home/u/Mixed/wallet.dat"))
+        self.assertEqual(tier, "inspect")
+        self.assertTrue(why)
+
+    def test_rule_matched_cache_file_gates_safe(self) -> None:
+        """The gate accepts a code rule as proof: a cache file with an
+        unknown extension still gates Safe under a matching rule proposal."""
+        from agentdupes.policy import gate_proposal
+        from agentdupes.propose import build_proposals
+        from agentdupes.scanner import Scanner
+        from agentdupes.types import Proposal, ScanSession
+
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = os.path.join(tmp, "home")
+            os.makedirs(os.path.join(home, ".cache/pip/download"))
+            path = os.path.join(home, ".cache/pip/download/wheels.whl")
+            with open(path, "wb") as fh:
+                fh.write(b"wheel bytes")
+            old = time.time() - 3 * 86400
+            os.utime(path, (old, old))  # not in use, so the gate proposes it
+            session = Scanner().scan_roots([home])
+            build_proposals(session)
+            rule_proposal = next(p for p in session.proposals if p.paths == [path])
+            self.assertEqual(rule_proposal.tier, "safe")
+            # An agent claiming the same category the rule assigns gets the
+            # same proof, because the gate re-runs the rule itself.
+            agent = Proposal(id="agent-cache", item_ids=[path], paths=[path],
+                             category=rule_proposal.category, tier="safe",
+                             reason="same as the rule says",
+                             evidence=["agent looked at it"],
+                             what_breaks="the app rebuilds this cache",
+                             how_to_restore="no restore needed")
+            agent.source = "agent"
+            verdict = gate_proposal(agent, session)
+            self.assertEqual(verdict.verdict, "ok")
+            self.assertEqual(verdict.proposal.tier, "safe")
+            # An agent claiming a different category gets no proof.
+            impostor = Proposal(id="agent-impostor", item_ids=[path],
+                                paths=[path], category="not-a-real-rule",
+                                tier="safe", reason="trust me",
+                                evidence=["agent looked at it"],
+                                what_breaks="nothing, trust me",
+                                how_to_restore="not needed, trust me")
+            impostor.source = "agent"
+            verdict2 = gate_proposal(impostor, session)
+            self.assertEqual(verdict2.verdict, "ok")
+            self.assertEqual(verdict2.proposal.tier, "inspect")
 
     def test_symlinks_and_specials_floor_inspect(self) -> None:
         tier, _ = floor_tier(fact("/r/link", kind="symlink"))

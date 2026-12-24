@@ -22,7 +22,7 @@ from agentdupes.config import Config  # noqa: E402
 from agentdupes.propose import build_proposals  # noqa: E402
 from agentdupes.scanner import Scanner  # noqa: E402
 from agentdupes.server import SwipeServer  # noqa: E402
-from agentdupes.types import ScanSession, write_json_atomic  # noqa: E402
+from agentdupes.types import INSPECT, SAFE, ScanSession, write_json_atomic  # noqa: E402
 from tests.fixtures import make_git_repo, write  # noqa: E402
 
 
@@ -257,6 +257,84 @@ class TestReviewP0KeyboardApprove(unittest.TestCase):
                 if depth == 0:
                     return brace, i + 1
         self.fail("unbalanced braces after callback")
+
+
+class TestReviewP0UnknownNotSafe(unittest.TestCase):
+    """P0 item 3: Safe only when a code rule or verified duplicate proves
+    it. Anything else is at least Inspect, no matter what an agent claims
+    with its evidence strings."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="agentdupes-review3-")
+        self.root = self._tmp.name
+        home = os.path.join(self.root, "home")
+        write(home, "Documents/thesis.tex", b"chapter one " * 50)
+        write(home, "Documents/wallet.dat", b"private keys maybe " * 20)
+        write(home, ".cache/pip/download/wheels-6/pkg.whl", b"wheel bytes " * 30)
+        write(home, "Downloads/blob-a.bin", b"identical payload " * 20)
+        write(home, "Documents/blob-b.bin", b"identical payload " * 20)
+        os.environ["AGENTDUPES_HOME"] = os.path.join(self.root, "data")
+        Config().ensure_dirs()
+        self.home = home
+        self.session = Scanner().scan_roots([home])
+        build_proposals(self.session)
+
+    def tearDown(self) -> None:
+        os.environ.pop("AGENTDUPES_HOME", None)
+        self._tmp.cleanup()
+
+    def _agent_safe(self, rel: str, category: str) -> "object":
+        from agentdupes.types import Proposal
+
+        path = os.path.join(self.home, rel)
+        p = Proposal(
+            id=f"agent-{rel.replace('/', '-')}", item_ids=[path], paths=[path],
+            category=category, tier=SAFE,
+            reason="trust me, this is disposable",
+            evidence=["the agent looked at it and says it is a temp file"],
+            what_breaks="nothing, trust me",
+            how_to_restore="not needed, trust me",
+        )
+        p.source = "agent"
+        return p
+
+    def test_floor_of_unknown_extension_is_inspect(self) -> None:
+        from agentdupes.policy import floor_tier
+
+        for rel in ("Documents/thesis.tex", "Documents/wallet.dat"):
+            fact = self.session.fact_for(os.path.join(self.home, rel))
+            tier, why = floor_tier(fact)
+            self.assertEqual(tier, INSPECT, f"{rel}: unknown content must not floor at Safe")
+            self.assertTrue(why, f"{rel}: the floor must say why")
+
+    def test_agent_cannot_call_thesis_tex_safe(self) -> None:
+        from agentdupes.policy import gate_proposal
+
+        verdict = gate_proposal(self._agent_safe("Documents/thesis.tex",
+                                                 "looks-disposable"), self.session)
+        self.assertEqual(verdict.verdict, "ok")
+        self.assertEqual(verdict.proposal.tier, INSPECT,
+                         "an evidence string is not a proof")
+
+    def test_agent_cannot_call_wallet_dat_safe(self) -> None:
+        from agentdupes.policy import gate_proposal
+
+        verdict = gate_proposal(self._agent_safe("Documents/wallet.dat",
+                                                 "looks-like-a-cache"), self.session)
+        self.assertEqual(verdict.verdict, "ok")
+        self.assertEqual(verdict.proposal.tier, INSPECT)
+
+    def test_code_rule_still_proves_cache_safe(self) -> None:
+        path = os.path.join(self.home, ".cache/pip/download/wheels-6/pkg.whl")
+        proposal = next(p for p in self.session.proposals if p.paths == [path])
+        self.assertEqual(proposal.tier, SAFE,
+                         "a matching code rule is a valid proof of Safe")
+
+    def test_verified_duplicate_still_safe(self) -> None:
+        proposal = next(p for p in self.session.proposals
+                        if p.category == "duplicate")
+        self.assertEqual(proposal.tier, SAFE,
+                         "a scanner verified duplicate is a valid proof of Safe")
 
 
 if __name__ == "__main__":

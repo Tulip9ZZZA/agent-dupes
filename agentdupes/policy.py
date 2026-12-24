@@ -267,7 +267,11 @@ def floor_tier(fact: FileFact) -> tuple[str, str]:
         return INSPECT, FLOOR_REASONS["database"]
     if ext in _DISK_IMAGE_EXTS:
         return INSPECT, FLOOR_REASONS["disk-image"]
-    return SAFE, ""
+    # Inverted floor: an unknown content type is never Safe on its own.
+    # Safe requires a proof, and only gate_proposal accepts proofs that
+    # come from code (a matching rule or a scanner verified duplicate).
+    # Agent evidence strings are never a proof.
+    return INSPECT, FLOOR_REASONS["unexplained"]
 
 
 class GateVerdict:
@@ -356,6 +360,13 @@ def gate_proposal(proposal: Proposal, session: ScanSession) -> GateVerdict:
     floor_why = ""
     for fact in facts:
         t, why = floor_tier(fact)
+        if t == INSPECT and why == FLOOR_REASONS["unexplained"] \
+                and _code_proves_regenerable(proposal, fact, session):
+            # A proof from code, never from the agent: this exact file is
+            # covered by a matching classification rule or is a scanner
+            # verified duplicate, so the unexplained floor does not apply.
+            t = SAFE
+            why = ""
         if t == INSPECT:
             floor = INSPECT
             floor_why = why
@@ -376,6 +387,31 @@ def gate_proposal(proposal: Proposal, session: ScanSession) -> GateVerdict:
 
     verdict.proposal = proposal
     return verdict
+
+
+def _code_proves_regenerable(proposal: Proposal, fact: FileFact,
+                             session: ScanSession) -> bool:
+    """True only when code, not the agent, proves this file regenerates.
+
+    Exactly two proofs exist:
+
+    - a classification rule matched this path in code and the proposal
+      claims that rule's category, or
+    - the scanner verified the file is an exact duplicate of another copy
+      (is_duplicate was set from content digests, never from names).
+
+    Agent evidence strings are never a proof. Re-running the classifier
+    here means an agent cannot borrow a rule's proof while claiming a
+    different category than the rule assigns.
+    """
+    from .rules import classify
+
+    if proposal.category == "duplicate":
+        return (fact.is_duplicate
+                and fact.duplicate_group != ""
+                and fact.duplicate_group == fact.sha256)
+    entry = classify(fact, session)
+    return entry is not None and entry["category"] == proposal.category
 
 
 def honest_reclaim_bytes(paths: list[str], session: ScanSession) -> int:
