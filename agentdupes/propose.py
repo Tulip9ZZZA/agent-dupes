@@ -19,6 +19,7 @@ from .policy import gate_proposal, honest_reclaim_bytes
 from .rules import (
     CARD_MIN_BYTES,
     FOLDER_COMPONENTS,
+    build_has_project_marker,
     UNKNOWN_BUDGET_BYTES,
     UNKNOWN_INVESTIGATE_BYTES,
     classify,
@@ -69,21 +70,28 @@ def _folder_proposals(session: ScanSession) -> tuple[list[Proposal], set[str]]:
             continue
         files = [p for p, f in session.facts.items()
                  if p.startswith(prefix)
-                 and f.kind == "file" and not f.protected
+                 and f.kind == "file"
                  and (not f.note or f.note == TOO_LARGE_NOTE)
                  and not _in_git_dir(p)]
         if not files:
             continue
         claimed.add(d)
         total = sum(session.facts[p].size for p in files)
+        has_marker = build_has_project_marker(d, session, FOLDER_COMPONENTS, 2)
+        reason = (
+            f"build folder: {os.path.basename(d)}, {len(files)} files, "
+            "produced again by the next install or build"
+            if has_marker else
+            f"folder named {os.path.basename(d)} ({len(files)} files) with no "
+            "project file nearby, inspect before moving"
+        )
         proposals.append(Proposal(
             id=_proposal_id("F", [d]),
             item_ids=files,
             paths=[d],
             category="build-output",
-            tier=SAFE,
-            reason=f"build folder: {os.path.basename(d)}, {len(files)} files, "
-                   "produced again by the next install or build",
+            tier=SAFE if has_marker else INSPECT,
+            reason=reason,
             evidence=[f"{len(files)} files, {total} bytes in one folder",
                       "moved as one thing, every file verified first",
                       "restored as the whole folder"],

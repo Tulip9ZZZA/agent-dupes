@@ -1340,5 +1340,73 @@ class TestReviewFinalPassWindowsGitPath(unittest.TestCase):
         self.assertNotIn(git_obj, proposed_paths)
         self.assertNotIn(git_dup, proposed_paths)
 
+
+class TestReviewFinalPassFolderSafety(unittest.TestCase):
+    """Folder name alone must never make content Safe."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+        os.environ["AGENTDUPES_HOME"] = os.path.join(self.root, ".agentdupes")
+        self.home = os.path.join(self.root, "home")
+
+    def tearDown(self) -> None:
+        os.environ.pop("AGENTDUPES_HOME", None)
+        self._tmp.cleanup()
+
+    def _age_dirs(self, *rels: str) -> None:
+        old = time.time() - 3 * 86400
+        for rel in rels:
+            os.utime(os.path.join(self.home, rel), (old, old))
+
+    def _proposal_for(self, session, rel: str):
+        d = os.path.join(self.home, rel)
+        return next((p for p in session.proposals if p.paths == [d]), None)
+
+    def test_node_modules_with_wallet_and_no_package_json_is_inspect(self) -> None:
+        write(self.home, "y/node_modules/wallet.dat", b"wallet-secret" * 10)
+        self._age_dirs("y/node_modules")
+        session = Scanner().scan_roots([self.home])
+        build_proposals(session)
+        proposal = self._proposal_for(session, "y/node_modules")
+        self.assertIsNotNone(proposal)
+        self.assertEqual(proposal.tier, INSPECT)
+
+    def test_orphan_build_folder_without_project_marker_is_inspect(self) -> None:
+        write(self.home, "orphan/node_modules/pkg/index.js", b"module" * 10)
+        self._age_dirs("orphan/node_modules", "orphan/node_modules/pkg")
+        session = Scanner().scan_roots([self.home])
+        build_proposals(session)
+        proposal = self._proposal_for(session, "orphan/node_modules")
+        self.assertIsNotNone(proposal)
+        self.assertEqual(proposal.tier, INSPECT)
+
+    def test_marked_build_folder_with_wallet_key_or_floor_file_is_inspect(self) -> None:
+        write(self.home, "app1/package.json", b'{"name":"a1"}')
+        write(self.home, "app1/node_modules/wallet.dat", b"wallet" * 10)
+        write(self.home, "app2/package.json", b'{"name":"a2"}')
+        write(self.home, "app2/node_modules/private.key", b"keydata" * 10)
+        write(self.home, "app3/package.json", b'{"name":"a3"}')
+        write(self.home, "app3/node_modules/contract.pdf", b"%PDF-1.4\n" * 10)
+        self._age_dirs("app1/node_modules", "app2/node_modules", "app3/node_modules")
+        session = Scanner().scan_roots([self.home])
+        build_proposals(session)
+        for rel in ("app1/node_modules", "app2/node_modules", "app3/node_modules"):
+            proposal = self._proposal_for(session, rel)
+            self.assertIsNotNone(proposal, rel)
+            self.assertEqual(proposal.tier, INSPECT, rel)
+
+    def test_marked_build_folder_with_protected_env_is_never_safe(self) -> None:
+        write(self.home, "app4/package.json", b'{"name":"a4"}')
+        write(self.home, "app4/node_modules/index.js", b"js" * 10)
+        write(self.home, "app4/node_modules/.env", b"SECRET=1\n")
+        self._age_dirs("app4/node_modules")
+        session = Scanner().scan_roots([self.home])
+        build_proposals(session)
+        proposal = self._proposal_for(session, "app4/node_modules")
+        # Protected credential inside the folder must block it completely
+        # (rejected by gate as protected, never proposed Safe).
+        self.assertIsNone(proposal)
+
 if __name__ == "__main__":
     unittest.main()

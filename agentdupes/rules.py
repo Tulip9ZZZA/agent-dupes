@@ -41,6 +41,30 @@ _MARKER_BUILD_NAMES = {"target", "build", "dist", "out", "bower_components"}
 FOLDER_COMPONENTS = _BUILD_COMPONENTS
 
 
+
+def build_has_project_marker(path: str, session: ScanSession,
+                             names: set[str], depth: int = 2) -> bool:
+    """True when path is or sits inside a named build folder with project
+    evidence (a marker file) within `depth` parent directories of that folder."""
+    cur = path
+    while True:
+        base = os.path.basename(cur).lower()
+        parent = os.path.dirname(cur)
+        if base in names:
+            d = parent
+            for _ in range(max(1, depth)):
+                if d in session.dir_markers:
+                    return True
+                nd = os.path.dirname(d)
+                if nd == d:
+                    break
+                d = nd
+        if parent == cur:
+            break
+        cur = parent
+    return False
+
+
 class Ctx:
     def __init__(self, session: ScanSession, fact: FileFact) -> None:
         self.session = session
@@ -157,12 +181,8 @@ rule(
     reason="build output: produced again by the build from sources",
     what_breaks="the next build of that project runs from scratch",
     how_to_restore="run the project build command again",
-    match=lambda c: (
-        c.name in _BUILD_COMPONENTS
-        or any(a in _BUILD_COMPONENTS for a in c.ancestors)
-        or (c.name in _MARKER_BUILD_NAMES and c.parent_has_marker(2))
-        or (any(a in _MARKER_BUILD_NAMES for a in c.ancestors)
-            and c.parent_has_marker(2))
+    match=lambda c: build_has_project_marker(
+        c.fact.path, c.session, _BUILD_COMPONENTS | _MARKER_BUILD_NAMES, 2
     ),
     owner_app="build tool",
     group="builds",

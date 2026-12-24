@@ -233,6 +233,10 @@ _DB_EXTS = {".sqlite", ".sqlite3", ".db", ".db3", ".mdb", ".duckdb",
             ".pgdump", ".dump", ".rdb"}
 _DISK_IMAGE_EXTS = {".iso", ".img", ".dmg", ".vhd", ".vhdx", ".vdi", ".vmdk",
                     ".qcow2", ".raw", ".hddw"}
+_WALLET_KEY_NAMES = (
+    "wallet.dat", "*.wallet", "*.key", "*.keystore", "keystore*",
+    "*.ppk", "*.gpg", "*.asc", "*.kdb",
+)
 
 FLOOR_REASONS = {
     "document": "a document, only you know if it matters",
@@ -247,6 +251,7 @@ FLOOR_REASONS = {
     "unexplained": "no rule explains it and no evidence proves it regenerates",
     "symlink": "a link, moving it can break whatever it points to",
     "non-file": "not a plain file",
+    "wallet-key": "a wallet, key or credential file, never safe without looking",
 }
 
 
@@ -272,6 +277,9 @@ def floor_tier(fact: FileFact) -> tuple[str, str]:
         return INSPECT, FLOOR_REASONS[key]
     if fact.cloud_synced:
         return INSPECT, FLOOR_REASONS["cloud-synced"]
+
+    if _name_matches(os.path.basename(fact.path), _WALLET_KEY_NAMES):
+        return INSPECT, FLOOR_REASONS["wallet-key"]
 
     ext = os.path.splitext(fact.path)[1].lower()
     ftype = fact.file_type
