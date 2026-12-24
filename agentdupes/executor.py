@@ -35,6 +35,7 @@ class ExecutorReport:
         self.failed: list[dict] = []
         self.conflicts: list[str] = []
         self.restored: list[str] = []
+        self.reconciled: list[dict] = []
 
     def to_json(self) -> dict:
         return {
@@ -43,6 +44,7 @@ class ExecutorReport:
             "failed": list(self.failed),
             "conflicts": list(self.conflicts),
             "restored": list(self.restored),
+            "reconciled": list(self.reconciled),
         }
 
 
@@ -180,9 +182,118 @@ def _fsync_dir(path: str) -> None:
 # Restore
 # ---------------------------------------------------------------------------
 
+# Disk states a planned entry can really be in after a crash between the
+# published move and the durable manifest update.
+ST_MOVED_NOT_RECORDED = "moved-not-recorded"
+ST_BOTH_PRESENT = "both-copies-present"
+ST_NOT_MOVED = "not-moved"
+ST_MISMATCH = "mismatch"
+ST_LOST = "lost"
+
+
+def _plain_file(path: str) -> bool:
+    return os.path.exists(path) and not os.path.islink(path) \
+        and os.path.isfile(path)
+
+
+def _digest_matches(path: str, entry: BatchEntry) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if not _plain_file(path) or st.st_size != entry.size:
+        return False
+    try:
+        return compute_sha256(path) == entry.sha256
+    except OSError:
+        return False
+
+
+def _planned_disk_state(entry: BatchEntry) -> str:
+    """Read only: which of the real crash states is this planned entry in?
+
+    A planned entry lies about the disk whenever the process died after
+    the move but before the manifest update, so restore and verify both
+    reconcile against what is actually there.
+    """
+    src_present = _plain_file(entry.original_path)
+    dst_present = _plain_file(entry.quarantine_path)
+    if dst_present and not src_present:
+        return ST_MISMATCH if not _digest_matches(entry.quarantine_path, entry) \
+            else ST_MOVED_NOT_RECORDED
+    if dst_present and src_present:
+        return ST_MISMATCH if not _digest_matches(entry.quarantine_path, entry) \
+            else ST_BOTH_PRESENT
+    if src_present:
+        return ST_NOT_MOVED
+    return ST_LOST
+
+
+_INTERRUPTED_WHY = {
+    ST_MOVED_NOT_RECORDED: "the move happened but the manifest update was "
+                           "interrupted, run restore to bring the file back",
+    ST_BOTH_PRESENT: "the quarantine copy was published but the source is "
+                     "still there, restore cleans this up without loss",
+    ST_NOT_MOVED: "the move never started, the file is still at its "
+                  "original path",
+    ST_MISMATCH: "a copy exists but does not match the manifest, nothing "
+                 "is touched until a human looks at it",
+    ST_LOST: "neither the original nor the quarantine copy is on disk, "
+             "possible data loss, reported loudly",
+}
+
+
+def _reconcile_planned(batch: Batch, report: ExecutorReport) -> None:
+    """Bring planned entries face to face with the disk before restoring.
+
+    Four outcomes:
+
+    - moved but not recorded: digest verified, the entry becomes moved so
+      the restore loop below brings it back in this same run.
+    - both copies present: the quarantine copy is digest verified and
+      removed, the original stays, the entry ends restored. Nothing is
+      ever deleted unless its content matches the manifest.
+    - never moved: left planned, the file is already where it belongs.
+    - mismatch or lost: nothing is modified, the report names the paths
+      so a human decides.
+    """
+    for entry in batch.entries:
+        if entry.status != "planned":
+            continue
+        state = _planned_disk_state(entry)
+        note = {"path": entry.original_path, "state": state,
+                "action": "left as is"}
+        if state == ST_MOVED_NOT_RECORDED:
+            entry.status = "moved"
+            note["action"] = "marked moved, restoring now"
+        elif state == ST_BOTH_PRESENT:
+            try:
+                os.unlink(entry.quarantine_path)
+            except OSError as exc:
+                note["action"] = f"quarantine copy could not be removed: {exc}"
+                report.reconciled.append(note)
+                continue
+            entry.status = "restored"
+            report.restored.append(entry.original_path)
+            note["action"] = "verified copy removed, original kept"
+        elif state == ST_MISMATCH:
+            report.conflicts.append(entry.original_path)
+            note["action"] = "digest mismatch, both copies kept for review"
+        elif state == ST_LOST:
+            report.failed.append({
+                "path": entry.original_path,
+                "why": "original and quarantine copy are both missing",
+            })
+            note["action"] = "reported as possible data loss"
+        report.reconciled.append(note)
+
 
 def restore_batch(config, batch_id: str, report: ExecutorReport | None = None) -> ExecutorReport:
-    """Restore every moved entry of a batch. Never overwrites."""
+    """Restore every moved entry of a batch. Never overwrites.
+
+    Planned entries are reconciled against the disk first, so a crash
+    between the move and the manifest update cannot hide a file.
+    """
     report = report or ExecutorReport()
     batch = load_batch(config, batch_id)
     report.batch = batch
@@ -190,6 +301,8 @@ def restore_batch(config, batch_id: str, report: ExecutorReport | None = None) -
     if batch.purged:
         report.failed.append({"path": "*", "why": "batch was purged, nothing left to restore"})
         return report
+
+    _reconcile_planned(batch, report)
 
     for entry in batch.entries:
         if entry.status != "moved":
@@ -299,12 +412,32 @@ def purge_batch(config, batch_id: str, confirm_input) -> dict:
 
 
 def verify_batch(config, batch_id: str) -> dict:
-    """Read only check: every moved entry still matches its manifest."""
+    """Read only check: every moved entry still matches its manifest.
+
+    Planned entries are reconciled against the disk in report form only:
+    verify names the interrupted state and never changes a thing.
+    """
     batch = load_batch(config, batch_id)
     problems = []
+    interrupted = []
     checked = 0
     for entry in batch.entries:
-        if entry.status not in ("moved", "restored"):
+        if entry.status not in ("moved", "restored", "planned"):
+            continue
+        if entry.status == "planned":
+            state = _planned_disk_state(entry)
+            interrupted.append({
+                "path": entry.original_path,
+                "state": state,
+                "why": _INTERRUPTED_WHY[state],
+            })
+            if state == ST_LOST:
+                problems.append({"path": entry.original_path, "why": "missing"})
+            elif state == ST_MISMATCH:
+                problems.append({
+                    "path": entry.original_path,
+                    "why": "digest mismatch on the planned entry's quarantine copy",
+                })
             continue
         checked += 1
         path = entry.quarantine_path
@@ -326,5 +459,6 @@ def verify_batch(config, batch_id: str) -> dict:
         "batch_id": batch_id,
         "checked": checked,
         "problems": problems,
+        "interrupted": interrupted,
         "purged": batch.purged,
     }

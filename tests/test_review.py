@@ -23,7 +23,7 @@ from agentdupes.propose import build_proposals  # noqa: E402
 from agentdupes.scanner import Scanner  # noqa: E402
 from agentdupes.server import SwipeServer  # noqa: E402
 from agentdupes.types import INSPECT, SAFE, ScanSession, write_json_atomic  # noqa: E402
-from tests.fixtures import make_git_repo, write  # noqa: E402
+from tests.fixtures import make_fixture_home, make_git_repo, write  # noqa: E402
 
 
 class ServerHarness(unittest.TestCase):
@@ -335,6 +335,169 @@ class TestReviewP0UnknownNotSafe(unittest.TestCase):
                         if p.category == "duplicate")
         self.assertEqual(proposal.tier, SAFE,
                          "a scanner verified duplicate is a valid proof of Safe")
+
+
+class TestReviewP0CrashReconciliation(unittest.TestCase):
+    """P0 item 4: killed after the move but before the manifest update,
+    the entry stays planned and the reviewed restore skipped it. Restore
+    and verify must reconcile planned entries against the disk, including
+    the state where both links exist."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="agentdupes-review4-")
+        self.root = self._tmp.name
+        os.environ["AGENTDUPES_HOME"] = os.path.join(self.root, "data")
+        self.config = Config()
+        self.config.ensure_dirs()
+        self.home = make_fixture_home(self.root)
+        from agentdupes.propose import build_proposals
+        from agentdupes.types import APPROVE, Decision
+
+        session = Scanner().scan_roots([self.home])
+        build_proposals(session)
+        proposal = next(p for p in session.proposals if p.category == "installer")
+        session.decisions.append(Decision(proposal_id=proposal.id,
+                                          proposal_digest=proposal.digest,
+                                          kind=APPROVE, timestamp=""))
+        from agentdupes.propose import bind_decisions
+
+        approved, refusals = bind_decisions(session, session.decisions)
+        assert not refusals, refusals
+        self.approved = approved
+        self.session = session
+
+    def tearDown(self) -> None:
+        os.environ.pop("AGENTDUPES_HOME", None)
+        self._tmp.cleanup()
+
+    def _original_bytes(self, path: str) -> bytes:
+        with open(path, "rb") as fh:
+            return fh.read()
+
+    def _crash_after_full_move(self) -> tuple:
+        """Kill the executor right after the move completed and before the
+        manifest update ran. Manifest says planned, disk says moved."""
+        entry_path = self.approved[0].path
+        original = self._original_bytes(entry_path)
+        from agentdupes import executor as executor_module
+        from unittest import mock
+
+        original_move = executor_module._move_one
+
+        def move_then_die(config, entry):
+            result = original_move(config, entry)   # the move really happened
+            raise KeyboardInterrupt("kill before save_batch")
+
+        with mock.patch.object(executor_module, "_move_one", move_then_die):
+            with self.assertRaises(KeyboardInterrupt):
+                executor_module.quarantine_approved(self.config, self.approved)
+        from agentdupes.manifest import list_batches, load_batch
+
+        batch = load_batch(self.config, list_batches(self.config)[0])
+        entry = batch.entries[0]
+        self.assertEqual(entry.status, "planned")
+        self.assertFalse(os.path.exists(entry.original_path),
+                         "precondition: the file did move")
+        self.assertTrue(os.path.exists(entry.quarantine_path),
+                        "precondition: the quarantine copy exists")
+        return batch, entry, original
+
+    def test_restore_recovers_a_move_the_manifest_never_recorded(self) -> None:
+        from agentdupes.executor import restore_batch
+
+        batch, entry, original = self._crash_after_full_move()
+
+        report = restore_batch(self.config, batch.batch_id)
+        self.assertIn(entry.original_path, report.restored,
+                      "a planned entry whose file moved must still restore")
+        self.assertTrue(os.path.exists(entry.original_path))
+        self.assertEqual(self._original_bytes(entry.original_path), original,
+                         "bytes must be identical after restore")
+        self.assertFalse(os.path.exists(entry.quarantine_path))
+
+    def test_restore_resolves_both_links_without_loss(self) -> None:
+        """Kill between publishing the link and unlinking the source: both
+        copies exist. Restore must keep the original, clean the quarantine
+        copy after verifying it, and lose nothing."""
+        from agentdupes import executor as executor_module
+        from agentdupes.executor import restore_batch
+        from agentdupes.manifest import list_batches, load_batch
+        from unittest import mock
+
+        def link_then_die(config, entry):
+            os.makedirs(os.path.dirname(entry.quarantine_path), exist_ok=True)
+            os.link(entry.original_path, entry.quarantine_path)
+            raise KeyboardInterrupt("kill between link and unlink")
+
+        with mock.patch.object(executor_module, "_move_one", link_then_die):
+            with self.assertRaises(KeyboardInterrupt):
+                executor_module.quarantine_approved(self.config, self.approved)
+        batch = load_batch(self.config, list_batches(self.config)[0])
+        entry = batch.entries[0]
+        self.assertEqual(entry.status, "planned")
+        original = self._original_bytes(entry.original_path)
+
+        report = restore_batch(self.config, batch.batch_id)
+        self.assertTrue(os.path.exists(entry.original_path),
+                        "the original must never be touched in this state")
+        self.assertEqual(self._original_bytes(entry.original_path), original)
+        self.assertNotIn(entry.original_path, report.conflicts)
+        self.assertFalse(os.path.exists(entry.quarantine_path),
+                         "the verified quarantine copy must be cleaned up")
+
+    def test_verify_reports_interruptions_without_touching_disk(self) -> None:
+        from agentdupes.executor import verify_batch
+        from agentdupes.manifest import list_batches, load_batch
+
+        batch, entry, _ = self._crash_after_full_move()
+        result = verify_batch(self.config, batch.batch_id)
+        states = {i["path"]: i["state"] for i in result.get("interrupted", [])}
+        self.assertEqual(states.get(entry.original_path), "moved-not-recorded",
+                         f"verify must name the interrupted state, got {result}")
+        self.assertEqual([p for p in result["problems"] if p["why"] != "missing"], [])
+        # Read only: the manifest is unchanged by verify.
+        again = load_batch(self.config, batch.batch_id)
+        self.assertEqual(again.entries[0].status, "planned")
+
+    def test_verify_flags_lost_and_mismatched_planned_entries(self) -> None:
+        """A planned entry whose copies both vanished is data loss and must
+        be reported, and a quarantine copy that does not match the manifest
+        is never silently cleaned."""
+        from agentdupes import executor as executor_module
+        from agentdupes.executor import verify_batch
+        from agentdupes.manifest import list_batches, load_batch
+        from unittest import mock
+
+        def link_then_die(config, entry):
+            os.makedirs(os.path.dirname(entry.quarantine_path), exist_ok=True)
+            os.link(entry.original_path, entry.quarantine_path)
+            raise KeyboardInterrupt("kill between link and unlink")
+
+        with mock.patch.object(executor_module, "_move_one", link_then_die):
+            with self.assertRaises(KeyboardInterrupt):
+                executor_module.quarantine_approved(self.config, self.approved)
+        batch = load_batch(self.config, list_batches(self.config)[0])
+        entry = batch.entries[0]
+        # Tamper with the quarantined copy: reconciliation must refuse.
+        with open(entry.quarantine_path, "r+b") as fh:
+            fh.write(b"TAMPERED")
+        result = verify_batch(self.config, batch.batch_id)
+        states = {i["path"]: i["state"] for i in result.get("interrupted", [])}
+        self.assertEqual(states.get(entry.original_path), "mismatch")
+        self.assertTrue(any(p["path"] == entry.original_path
+                            for p in result["problems"]),
+                        "a mismatched planned entry is a problem")
+        self.assertTrue(os.path.exists(entry.original_path),
+                        "verify must not delete the original")
+        self.assertTrue(os.path.exists(entry.quarantine_path),
+                        "verify must not delete the mismatched copy")
+        # Now simulate total loss: both copies gone.
+        os.unlink(entry.quarantine_path)
+        os.unlink(entry.original_path)
+        result2 = verify_batch(self.config, batch.batch_id)
+        self.assertTrue(any(p["path"] == entry.original_path
+                            for p in result2["problems"]),
+                        "both copies missing must be reported as a problem")
 
 
 if __name__ == "__main__":

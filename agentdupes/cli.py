@@ -155,6 +155,8 @@ def cmd_restore(args) -> int:
         print(f"  conflict, both files kept: {conflict}")
     for failure in report.failed:
         print(f"failed: {failure['path']}: {failure['why']}")
+    for note in report.reconciled:
+        print(f"reconciled: {note['path']}: {note['state']} ({note['action']})")
     if args.json:
         _print(report.to_json())
     return 0 if not report.failed else 1
