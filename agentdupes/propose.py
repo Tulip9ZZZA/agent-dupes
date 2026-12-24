@@ -247,13 +247,34 @@ def merge_agent_proposals(session: ScanSession, agent_proposals: list[dict]) -> 
             report["raised"].append(change)
 
         # If this overlaps an existing rule proposal by paths, take the
-        # riskier tier of the two and keep the rule's id.
+        # riskier tier of the two and keep the rule's id. The agent's
+        # investigation is kept, not thrown away: its reason, evidence,
+        # what breaks and how to restore replace the generic rule text on
+        # the card, and the card is labeled as the AI's explanation. The
+        # tier stays at the higher of the two, which is never below the
+        # floor because both proposals already passed the gate.
         overlap = _find_overlap(merged, existing)
         if overlap is not None:
             overlap.tier = max_tier(overlap.tier, merged.tier)
+            applied = []
+            if merged.reason.strip():
+                overlap.reason = merged.reason
+                applied.append("reason")
+            if merged.evidence:
+                overlap.evidence = list(merged.evidence)
+                applied.append("evidence")
+            if merged.what_breaks.strip():
+                overlap.what_breaks = merged.what_breaks
+                applied.append("what_breaks")
+            if merged.how_to_restore.strip():
+                overlap.how_to_restore = merged.how_to_restore
+                applied.append("how_to_restore")
+            overlap.agent_explained = bool(applied)
             report["accepted"].append({
                 "proposal_id": overlap.id,
-                "note": f"merged with rule proposal {overlap.id}",
+                "note": f"merged with rule proposal {overlap.id}, "
+                        f"agent explanation kept ({', '.join(applied) or 'none'})"
+                        if applied else f"merged with rule proposal {overlap.id}",
             })
             continue
 

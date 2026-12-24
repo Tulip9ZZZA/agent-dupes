@@ -193,6 +193,7 @@ class Proposal:
     how_to_restore: str = ""       # "to get it back ..."
     source: str = "rules"
     group: str = ""                # swipe group key for Safe tier cards
+    agent_explained: bool = False  # an agent investigation filled the text
 
     def __post_init__(self) -> None:
         if self.tier not in TIER_RANK:
@@ -226,6 +227,7 @@ class Proposal:
             "what_breaks": self.what_breaks,
             "how_to_restore": self.how_to_restore,
             "source": self.source,
+            "agent_explained": self.agent_explained,
         }
         if self.group:
             data["group"] = self.group
@@ -253,6 +255,7 @@ class Proposal:
             how_to_restore=str(data.get("how_to_restore", "")),
             source=str(data.get("source", "agent")),
             group=str(data.get("group", "")),
+            agent_explained=bool(data.get("agent_explained", False)),
         )
 
 

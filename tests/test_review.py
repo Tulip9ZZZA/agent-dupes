@@ -671,5 +671,112 @@ class TestReviewP0ConfirmationRequired(ServerHarness):
                          "invalidate the confirmation")
 
 
+class TestReviewP1AgentExplanationKept(unittest.TestCase):
+    """P1 item 7: when an agent proposal overlaps a rule proposal, the
+    merged card keeps the agent's reason, evidence, what breaks and how
+    to restore, with the tier at the higher of the two, never below the
+    floor, and the card labels it as the AI's explanation."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="agentdupes-review7-")
+        self.root = self._tmp.name
+        os.environ["AGENTDUPES_HOME"] = os.path.join(self.root, "data")
+        Config().ensure_dirs()
+        home = os.path.join(self.root, "home")
+        write(home, "Downloads/dataset_12mb.bin", os.urandom(12 * 1024 * 1024))
+        # A rule Safe cache file, for the tier merge test.
+        write(home, ".cache/pip/download/wheels-6/pkg.whl", b"wheel bytes" * 40)
+        self.home = home
+        self.session = Scanner().scan_roots([home])
+        build_proposals(self.session)
+
+    def tearDown(self) -> None:
+        os.environ.pop("AGENTDUPES_HOME", None)
+        self._tmp.cleanup()
+
+    def _agent_proposal(self, tier: str = "inspect") -> dict:
+        path = os.path.join(self.home, "Downloads/dataset_12mb.bin")
+        return {
+            "id": "agent-dataset-1", "item_ids": [path], "paths": [path],
+            "category": "experiment-output", "tier": tier,
+            "reason": "output of the myapp training experiment from June, "
+                      "the run log in the same folder names this file",
+            "evidence": ["owner_app evidence: run.log names dataset_12mb.bin",
+                         "the app that made it is still installed"],
+            "what_breaks": "the experiment result is gone; rerunning myapp "
+                           "rebuilds it in about ten minutes",
+            "how_to_restore": "rerun: myapp train --resume",
+            "source": "agent",
+        }
+
+    def test_merge_keeps_agent_reason_evidence_and_answers(self) -> None:
+        from agentdupes.propose import merge_agent_proposals
+
+        rule = next(p for p in self.session.proposals
+                    if p.paths == [os.path.join(self.home, "Downloads/dataset_12mb.bin")])
+        self.assertEqual(rule.category, "unknown-large")
+        self.assertIn("no rule can explain", rule.reason,
+                      "precondition: the rule card is the generic one")
+
+        report = merge_agent_proposals(self.session, [self._agent_proposal()])
+        merged = next(p for p in self.session.proposals
+                      if p.paths == [os.path.join(self.home, "Downloads/dataset_12mb.bin")])
+        self.assertIn("training experiment", merged.reason,
+                      "the agent's reason must reach the card")
+        self.assertIn("run.log", " ".join(merged.evidence),
+                      "the agent's evidence must reach the card")
+        self.assertIn("rerunning myapp", merged.what_breaks)
+        self.assertIn("myapp train --resume", merged.how_to_restore)
+        self.assertTrue(merged.agent_explained,
+                        "the card must be labeled as the AI's explanation")
+        self.assertTrue(any(a.get("proposal_id") == merged.id
+                            for a in report["accepted"]))
+
+    def test_merge_tier_stays_higher_of_the_two(self) -> None:
+        from agentdupes.propose import merge_agent_proposals
+
+        # The rule says Safe for the pip cache file; the agent, with the
+        # same category the rule assigns, says Caution. The merge takes
+        # the higher tier.
+        whl = os.path.join(self.home, ".cache/pip/download/wheels-6/pkg.whl")
+        proposal = next(p for p in self.session.proposals if p.paths == [whl])
+        self.assertEqual(proposal.tier, "safe", "precondition")
+        agent = {
+            "id": "agent-cache-2", "item_ids": [whl], "paths": [whl],
+            "category": "app-cache", "tier": "caution",
+            "reason": "the owning app looks abandoned, I would double check",
+            "evidence": ["agent read the app manifest"],
+            "what_breaks": "the app rebuilds this cache on next launch",
+            "how_to_restore": "no restore needed",
+            "source": "agent",
+        }
+        merge_agent_proposals(self.session, [agent])
+        merged = next(p for p in self.session.proposals if p.paths == [whl])
+        self.assertEqual(merged.tier, "caution",
+                         "the higher of rule Safe and agent Caution wins")
+        self.assertTrue(merged.agent_explained)
+
+    def test_merge_never_dips_below_the_floor(self) -> None:
+        from agentdupes.propose import merge_agent_proposals
+
+        # The agent claims Safe on a file no rule can explain: the floor
+        # holds at Inspect no matter what the agent says.
+        merge_agent_proposals(self.session, [self._agent_proposal("safe")])
+        merged = next(p for p in self.session.proposals
+                      if p.paths == [os.path.join(self.home, "Downloads/dataset_12mb.bin")])
+        self.assertEqual(merged.tier, "inspect")
+
+    def test_card_carries_the_ai_explanation_label(self) -> None:
+        from agentdupes.propose import merge_agent_proposals
+        from agentdupes.server import build_cards
+
+        merge_agent_proposals(self.session, [self._agent_proposal()])
+        path = os.path.join(self.home, "Downloads/dataset_12mb.bin")
+        cards = build_cards(self.session)
+        card = next(c for c in cards if any(i["path"] == path for i in c["items"]))
+        self.assertTrue(card["agent_explained"],
+                        "the swipe card must say the explanation is the AI's")
+
+
 if __name__ == "__main__":
     unittest.main()

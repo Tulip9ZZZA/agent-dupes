@@ -17,6 +17,7 @@
     "what_breaks": {"type": "string", "maxLength": 400},
     "how_to_restore": {"type": "string", "maxLength": 400},
     "source": {"enum": ["rules", "agent"]},
-    "group": {"type": "string", "maxLength": 64}
+    "group": {"type": "string", "maxLength": 64},
+    "agent_explained": {"type": "boolean", "default": false}
   }
 }
