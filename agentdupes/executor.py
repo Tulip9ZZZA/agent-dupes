@@ -53,12 +53,47 @@ class ExecutorReport:
 # ---------------------------------------------------------------------------
 
 
+def _keeper_intact(item: ApprovedItem) -> tuple[bool, str]:
+    """Re-verify the keeper of a duplicate group right before the move.
+
+    The scan time decision assumed another copy stays behind. If that copy
+    was deleted, changed or is itself approved to move in this batch,
+    moving this one would destroy the last copy, so the move is refused.
+    """
+    if not item.keeper_path:
+        return False, "no keeper recorded, refusing to move a possibly last copy"
+    if any(a.path == item.keeper_path for a in _current_batch_items):
+        return False, ("keeper is approved to move in this same batch, "
+                       "refusing: never every copy of a group moves")
+    try:
+        st = os.lstat(item.keeper_path)
+    except OSError:
+        return False, "keeper is missing, refusing to move: this may be the last copy"
+    if os.path.islink(item.keeper_path) or not os.path.isfile(item.keeper_path):
+        return False, "keeper is not a plain file, refusing to move"
+    if st.st_size != item.keeper_size or st.st_mtime_ns != item.keeper_mtime_ns:
+        return False, "keeper changed size or mtime after the scan, refusing to move"
+    try:
+        if compute_sha256(item.keeper_path) != item.keeper_sha256:
+            return False, "keeper content changed after the scan, refusing to move"
+    except OSError:
+        return False, "keeper unreadable, refusing to move"
+    return True, ""
+
+
+# The approved items of the batch currently running, for the keeper check.
+# Set fresh by quarantine_approved, never read outside one run.
+_current_batch_items: list[ApprovedItem] = []
+
+
 def quarantine_approved(config, approved: list[ApprovedItem],
                         report: ExecutorReport | None = None) -> ExecutorReport:
     """Quarantine a list of ApprovedItem, the only accepted input type.
 
     The manifest is written before the batch starts and updated after each
-    move. A crash mid-batch leaves every moved file restorable.
+    move. A crash mid-batch leaves every moved file restorable. Duplicate
+    items re-verify their keeper right before each move, so the last copy
+    of anything never moves.
     """
     report = report or ExecutorReport()
     if not approved:
@@ -66,18 +101,34 @@ def quarantine_approved(config, approved: list[ApprovedItem],
 
     batch = fresh_batch(config, approved)
     report.batch = batch
+    _current_batch_items.clear()
+    _current_batch_items.extend(approved)
+    items_by_path = {item.path: item for item in approved}
 
-    for index, entry in enumerate(batch.entries):
-        status, error = _move_one(config, entry)
-        entry.status = status
-        entry.error = error
-        if status == "moved":
-            report.moved.append(entry.original_path)
-        else:
-            report.failed.append({"path": entry.original_path, "why": error})
-        # Durable update after every single move, so a kill mid-batch
-        # still leaves a manifest that describes reality exactly.
-        save_batch(config, batch)
+    try:
+        for entry in batch.entries:
+            item = items_by_path.get(entry.original_path)
+            if item is not None and item.keeper_path:
+                ok, why = _keeper_intact(item)
+                if not ok:
+                    entry.status = "failed"
+                    entry.error = why
+                    report.failed.append({"path": entry.original_path,
+                                          "why": why})
+                    save_batch(config, batch)
+                    continue
+            status, error = _move_one(config, entry)
+            entry.status = status
+            entry.error = error
+            if status == "moved":
+                report.moved.append(entry.original_path)
+            else:
+                report.failed.append({"path": entry.original_path, "why": error})
+            # Durable update after every single move, so a kill mid-batch
+            # still leaves a manifest that describes reality exactly.
+            save_batch(config, batch)
+    finally:
+        _current_batch_items.clear()
 
     return report
 

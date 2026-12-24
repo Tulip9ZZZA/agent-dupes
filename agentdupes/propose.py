@@ -279,6 +279,32 @@ def _find_overlap(proposal: Proposal, existing: dict[str, Proposal]) -> Proposal
 # ---------------------------------------------------------------------------
 
 
+def _keeper_of(session: ScanSession, proposal: Proposal) -> tuple[str, int, int, str]:
+    """The copy of a duplicate group that stays, with its fingerprint.
+
+    Same choice rule the cards use: the oldest mtime, ties to the shortest
+    path, always outside the proposal's own paths. An empty tuple result
+    means no verified keeper exists and nothing of this group may move.
+    """
+    if proposal.category != "duplicate" or not proposal.paths:
+        return "", 0, 0, ""
+    first = session.fact_for(proposal.paths[0])
+    if first is None or not first.is_duplicate:
+        return "", 0, 0, ""
+    best_path, best_key = "", None
+    for fact in session.facts.values():
+        if (fact.is_duplicate and fact.duplicate_group == first.duplicate_group
+                and fact.kind == "file" and not fact.note and not fact.in_use
+                and fact.path not in proposal.paths):
+            key = (fact.mtime_ns, len(fact.path))
+            if best_key is None or key < best_key:
+                best_path, best_key = fact.path, key
+    if not best_path:
+        return "", 0, 0, ""
+    keeper = session.facts[best_path]
+    return best_path, keeper.size, keeper.mtime_ns, keeper.sha256
+
+
 def bind_decisions(
     session: ScanSession,
     decisions: list,
@@ -346,6 +372,15 @@ def bind_decisions(
                     "why": f"item is not a hashable scanned file: {path}",
                 })
                 continue
+            keeper_path, keeper_size, keeper_mtime, keeper_sha = \
+                _keeper_of(session, proposal)
+            if proposal.category == "duplicate" and not keeper_path:
+                refusals.append({
+                    "proposal_id": decision.proposal_id,
+                    "why": "no verified keeper for this duplicate group, "
+                           "refusing: never every copy moves",
+                })
+                continue
             approved.append(ApprovedItem(
                 proposal_id=proposal.id,
                 path=fact.path,
@@ -354,6 +389,10 @@ def bind_decisions(
                 sha256=fact.sha256,
                 category=proposal.category,
                 tier=proposal.tier,
+                keeper_path=keeper_path,
+                keeper_size=keeper_size,
+                keeper_mtime_ns=keeper_mtime,
+                keeper_sha256=keeper_sha,
             ))
 
     return approved, refusals

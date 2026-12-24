@@ -300,7 +300,9 @@ class ApprovedItem:
 
     Constructed only by ``bind_decisions`` after every check passed. The
     executor accepts nothing else, so an executor input cannot exist without
-    a matching approval.
+    a matching approval. Duplicate items carry the keeper's fingerprint so
+    the executor can re-verify right before each move that the copy the
+    user keeps is still there and unchanged: never every copy moves.
     """
 
     proposal_id: str
@@ -310,6 +312,10 @@ class ApprovedItem:
     sha256: str
     category: str
     tier: str
+    keeper_path: str = ""         # the copy that stays, "" for non duplicates
+    keeper_size: int = 0
+    keeper_mtime_ns: int = 0
+    keeper_sha256: str = ""
 
     def to_json(self) -> dict:
         return dict(self.__dict__)
@@ -334,6 +340,7 @@ class BatchEntry:
     sha256: str
     status: str = "planned"        # planned / moved / failed / skipped
     error: str = ""
+    keeper_path: str = ""          # the duplicate copy that must stay
 
     def to_json(self) -> dict:
         return dict(self.__dict__)
@@ -349,6 +356,7 @@ class BatchEntry:
             sha256=_require_hex64(data["sha256"], "batch entry sha256"),
             status=str(data.get("status", "planned")),
             error=str(data.get("error", "")),
+            keeper_path=str(data.get("keeper_path", "")),
         )
 
 

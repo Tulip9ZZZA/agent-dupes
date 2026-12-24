@@ -500,5 +500,95 @@ class TestReviewP0CrashReconciliation(unittest.TestCase):
                         "both copies missing must be reported as a problem")
 
 
+class TestReviewP0LastCopyProtected(unittest.TestCase):
+    """P0 item 5: deleting or changing the duplicate keeper after the scan
+    must refuse the move of the other copy. The keeper digest is re-verified
+    right before each move, and never every copy of a group moves."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="agentdupes-review5-")
+        self.root = self._tmp.name
+        os.environ["AGENTDUPES_HOME"] = os.path.join(self.root, "data")
+        self.config = Config()
+        self.config.ensure_dirs()
+        self.home = make_fixture_home(self.root)
+        from agentdupes.propose import bind_decisions, build_proposals
+        from agentdupes.types import APPROVE, Decision
+
+        session = Scanner().scan_roots([self.home])
+        build_proposals(session)
+        # The three blob copies: proposal covers two, the keeper stays.
+        self.proposal = next(p for p in session.proposals
+                             if p.category == "duplicate" and len(p.paths) == 2)
+        session.decisions.append(Decision(proposal_id=self.proposal.id,
+                                          proposal_digest=self.proposal.digest,
+                                          kind=APPROVE, timestamp=""))
+        approved, refusals = bind_decisions(session, session.decisions)
+        assert not refusals, refusals
+        self.approved = approved
+        self.keeper = next(a.keeper_path for a in approved if a.keeper_path)
+        self.moving = [a.path for a in approved]
+        self.session = session
+
+    def tearDown(self) -> None:
+        os.environ.pop("AGENTDUPES_HOME", None)
+        self._tmp.cleanup()
+
+    def test_approved_items_carry_a_verified_keeper(self) -> None:
+        self.assertTrue(self.keeper, "bind must record which copy stays")
+        self.assertNotIn(self.keeper, self.moving)
+        self.assertTrue(os.path.exists(self.keeper))
+
+    def test_control_keeper_intact_everything_moves(self) -> None:
+        from agentdupes.executor import quarantine_approved
+
+        report = quarantine_approved(self.config, self.approved)
+        self.assertEqual(len(report.moved), 2)
+        self.assertEqual(report.failed, [])
+
+    def test_keeper_deleted_after_scan_refuses_the_move(self) -> None:
+        from agentdupes.executor import quarantine_approved
+
+        os.remove(self.keeper)
+        report = quarantine_approved(self.config, self.approved)
+        self.assertEqual(report.moved, [],
+                         "with the keeper gone, no copy may move")
+        self.assertEqual(len(report.failed), 2)
+        self.assertTrue(all("keeper" in f["why"] for f in report.failed),
+                        report.failed)
+        for path in self.moving:
+            self.assertTrue(os.path.exists(path),
+                            "the remaining copy must stay in place")
+
+    def test_keeper_content_changed_after_scan_refuses_the_move(self) -> None:
+        from agentdupes.executor import quarantine_approved
+
+        with open(self.keeper, "ab") as fh:
+            fh.write(b"edited after the scan")
+        report = quarantine_approved(self.config, self.approved)
+        self.assertEqual(report.moved, [])
+        self.assertEqual(len(report.failed), 2)
+
+    def test_batch_never_moves_every_copy(self) -> None:
+        """If the keeper itself is approved to move in the same batch, the
+        duplicate move is refused: never every copy of a group."""
+        from agentdupes.executor import quarantine_approved
+        from agentdupes.types import ApprovedItem
+
+        item = self.approved[0]
+        keeper_also_moves = ApprovedItem(
+            proposal_id="agent-keeper", path=self.keeper,
+            size=item.keeper_size, mtime_ns=item.keeper_mtime_ns,
+            sha256=item.keeper_sha256, category="unknown-large",
+            tier="inspect",
+        )
+        report = quarantine_approved(self.config, [item, keeper_also_moves])
+        self.assertNotIn(item.path, report.moved,
+                         "the duplicate must not move when its keeper is "
+                         "also approved to move")
+        self.assertTrue(any("keeper" in f["why"] for f in report.failed))
+        self.assertTrue(os.path.exists(item.path))
+
+
 if __name__ == "__main__":
     unittest.main()

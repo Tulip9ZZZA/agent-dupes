@@ -62,6 +62,7 @@ def fresh_batch(config, approved) -> Batch:
                 mtime_ns=item.mtime_ns,
                 sha256=item.sha256,
                 status="planned",
+                keeper_path=getattr(item, "keeper_path", ""),
             )
             for item in approved
         ],
