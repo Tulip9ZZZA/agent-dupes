@@ -219,6 +219,7 @@
   var queue = [];            // card ids still to decide, in display order
   var current = null;
   var armed = false, armTimer = null, holdTimer = null, held = false;
+  var justHeld = false;   // a long press just approved: swallow its release click
   var reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   var stage = document.getElementById("stage");
@@ -492,6 +493,30 @@
     }).catch(function (e) { say("error: " + e.message); });
   }
 
+  // The one way anything gets approved. Buttons, the keyboard, drag and
+  // the long press all land here, so no input path can skip the Inspect
+  // gate: an Inspect card needs a 1.2 second hold, or two presses within
+  // 3 seconds. Safe and Caution approve on the first deliberate input.
+  function requestApprove(source) {
+    if (!current) return false;
+    if (current.tier !== "inspect") { decide("approve"); return true; }
+    if (source === "hold") { decide("approve"); return true; }
+    if (armed) {
+      resetClean();
+      decide("approve");
+      return true;
+    }
+    armed = true;
+    btnClean.setAttribute("data-armed", "1");
+    btnClean.textContent = "Press again to confirm";
+    if (armTimer) clearTimeout(armTimer);
+    armTimer = setTimeout(resetClean, 3000);
+    say(source === "key"
+      ? "press the right arrow again within 3 seconds to approve this Inspect item"
+      : "press Clean again within 3 seconds to approve this Inspect item");
+    return false;
+  }
+
   function undo() {
     api("/api/undo", {}).then(function (s) {
       state = s;
@@ -601,9 +626,15 @@
 
   // press and hold for Inspect tier, pointer side
   btnClean.addEventListener("pointerdown", function () {
+    justHeld = false;   // a fresh press always resets the release guard
     if (!current || current.tier !== "inspect") return;
     btnClean.classList.add("holding");
-    holdTimer = setTimeout(function () { held = true; btnClean.classList.remove("holding"); decide("approve"); }, 1200);
+    holdTimer = setTimeout(function () {
+      held = true;
+      justHeld = true;  // the click after release must not reach the next card
+      btnClean.classList.remove("holding");
+      requestApprove("hold");
+    }, 1200);
   });
   ["pointerup", "pointerleave", "pointercancel"].forEach(function (ev) {
     btnClean.addEventListener(ev, function () {
@@ -613,23 +644,9 @@
   });
 
   btnClean.addEventListener("click", function () {
+    if (justHeld) { justHeld = false; return; }
     if (!current) return;
-    if (current.tier === "inspect") {
-      // keyboard and assistive tech path: two presses within 3 seconds
-      if (!armed) {
-        armed = true;
-        btnClean.setAttribute("data-armed", "1");
-        btnClean.textContent = "Press again to confirm";
-        if (armTimer) clearTimeout(armTimer);
-        armTimer = setTimeout(resetClean, 3000);
-        say("press Clean again within 3 seconds to approve this Inspect item");
-        return;
-      }
-      resetClean();
-      decide("approve");
-      return;
-    }
-    decide("approve");
+    requestApprove("press");
   });
   btnKeep.addEventListener("click", function () { decide("keep"); });
   btnLater.addEventListener("click", function () { decide("later"); });
@@ -652,7 +669,7 @@
       return;
     }
     if (ev.key === "ArrowLeft") { ev.preventDefault(); decide("keep"); }
-    else if (ev.key === "ArrowRight") { ev.preventDefault(); decide("approve"); }
+    else if (ev.key === "ArrowRight") { ev.preventDefault(); requestApprove("key"); }
     else if (ev.key === "ArrowUp") { ev.preventDefault(); decide("later"); }
     else if (ev.key === "u" || ev.key === "U") { undo(); }
     else if (ev.key === "r" || ev.key === "R") { showReview(); }

@@ -174,5 +174,90 @@ class TestReviewP0GroupSwipe(ServerHarness):
         self.assertIn(card["id"], after["decisions"])
 
 
+class TestReviewP0KeyboardApprove(unittest.TestCase):
+    """P0 item 2: ArrowRight must not approve Inspect items instantly.
+
+    Every input path (button, keyboard, drag, long press) must go through
+    one approve function that enforces the hold or press-again step for
+    the Inspect tier. These are lint tests over app.html; the behavioral
+    proof runs in a real browser session.
+    """
+
+    APP = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                       "agentdupes", "app.html")
+
+    def setUp(self) -> None:
+        with open(self.APP, encoding="utf-8") as fh:
+            self.js = fh.read()
+
+    def _function_span(self, signature: str) -> tuple[int, int]:
+        start = self.js.find(signature)
+        self.assertNotEqual(start, -1, f"missing in app.html: {signature}")
+        depth = 0
+        begun = False
+        for i in range(start, len(self.js)):
+            if self.js[i] == "{":
+                depth += 1
+                begun = True
+            elif self.js[i] == "}":
+                depth -= 1
+                if begun and depth == 0:
+                    return start, i + 1
+        self.fail("unbalanced braces in app.html")
+
+    def test_arrow_right_routes_through_request_approve(self) -> None:
+        idx = self.js.find('ev.key === "ArrowRight"')
+        self.assertNotEqual(idx, -1, "keyboard handler for ArrowRight missing")
+        window = self.js[idx:idx + 200]
+        self.assertIn("requestApprove", window,
+                      "ArrowRight must go through requestApprove")
+        self.assertNotIn('decide("approve")', window,
+                         "ArrowRight must never call decide directly")
+
+    def test_all_direct_approvals_live_in_one_function(self) -> None:
+        start, end = self._function_span("function requestApprove")
+        search_from = 0
+        inside = []
+        while True:
+            found = self.js.find('decide("approve")', search_from)
+            if found == -1:
+                break
+            inside.append(start <= found < end)
+            search_from = found + 1
+        self.assertTrue(inside, "requestApprove must exist and approve")
+        self.assertTrue(all(inside),
+                        "decide(\"approve\") must only be called from "
+                        "requestApprove, found outside: "
+                        f"{len(inside) - sum(inside)} call(s)")
+
+    def test_long_press_release_cannot_click_next_card(self) -> None:
+        # The hold timer path must mark the release so the following click
+        # event is swallowed instead of landing on the next card.
+        start, end = self._function_span("function requestApprove")
+        hold = self.js.find('requestApprove("hold")')
+        self.assertNotEqual(hold, -1,
+                            "the long press timer must go through requestApprove")
+        click_idx = self.js.find("btnClean.addEventListener(\"click\"")
+        self.assertNotEqual(click_idx, -1)
+        click_body_start, click_body_end = self._function_span_from(click_idx)
+        self.assertGreaterEqual(click_body_start, hold,
+                                "unexpected file layout")
+        self.assertIn("justHeld", self.js[click_body_start:click_body_end],
+                      "the click handler must swallow the release click "
+                      "after a long press approval")
+
+    def _function_span_from(self, callback_idx: int) -> tuple[int, int]:
+        brace = self.js.find("{", callback_idx)
+        depth = 0
+        for i in range(brace, len(self.js)):
+            if self.js[i] == "{":
+                depth += 1
+            elif self.js[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    return brace, i + 1
+        self.fail("unbalanced braces after callback")
+
+
 if __name__ == "__main__":
     unittest.main()
