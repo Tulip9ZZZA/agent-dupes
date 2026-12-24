@@ -963,5 +963,41 @@ class TestReviewP1UnexaminedVisible(unittest.TestCase):
         self.assertIn("u.size", js, "each entry shows its size")
 
 
+class TestReviewP2MacOSPrivatePrefix(unittest.TestCase):
+    """P2 item 11: on macOS the temp dirs resolve under /private, which
+    the gate protects as a system prefix, so every fixture scan would
+    gate reject its own proposals there. The purgeable temp areas resolve
+    like their /var counterparts; system state under /private stays
+    protected."""
+
+    def test_macos_temp_areas_are_not_protected(self) -> None:
+        from agentdupes.policy import protected_reason
+
+        # macOS: /var/folders/... and /tmp resolve under /private.
+        self.assertFalse(protected_reason(
+            "/private/var/folders/ab/cd/T/agentdupes-eval-x/home/Downloads/setup.exe"))
+        self.assertFalse(protected_reason(
+            "/private/tmp/agentdupes-smoke/home/Downloads/cache/blob-a.bin"))
+        self.assertFalse(protected_reason(
+            "/private/var/tmp/agentdupes-smoke/home/x.bin"))
+
+    def test_macos_system_state_under_private_stays_protected(self) -> None:
+        from agentdupes.policy import protected_reason
+
+        self.assertTrue(protected_reason("/private/var/db/launchd.db/com.apple.launchd"))
+        self.assertTrue(protected_reason("/private/var/vm/swapfile0"))
+        self.assertTrue(protected_reason("/private/etc/passwd"))
+        self.assertTrue(protected_reason("/private/usr/bin/sqlite3"))
+        self.assertTrue(protected_reason("/private/var/log/system.log"))
+
+    def test_linux_var_split_unchanged(self) -> None:
+        from agentdupes.policy import protected_reason
+
+        self.assertFalse(protected_reason("/var/tmp/agentdupes-smoke/home/x.bin"))
+        self.assertFalse(protected_reason("/var/cache/apt/archives/pkg.deb"))
+        self.assertTrue(protected_reason("/var/lib/dpkg/status"))
+        self.assertTrue(protected_reason("/var/log/syslog"))
+
+
 if __name__ == "__main__":
     unittest.main()

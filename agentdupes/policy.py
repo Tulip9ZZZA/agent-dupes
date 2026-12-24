@@ -81,7 +81,10 @@ _BROWSER_CACHE_SUBDIRS = {
 # OS and program directories, compared as components of the resolved path.
 _OS_LINUX = {"usr", "bin", "sbin", "lib", "lib32", "lib64", "libx32", "etc",
              "boot", "opt", "proc", "sys", "dev", "run", "snap"}
-_OS_LINUX_VAR_PROTECTED = {"lib", "log", "spool", "mail", "db"}
+# /var (and macOS /private/var) is split: these hold system state and are
+# protected; var/tmp, var/folders and var/cache are designed to be
+# purgeable and stay cleanable. macOS swap lives in var/vm.
+_OS_VAR_PROTECTED = {"lib", "log", "spool", "mail", "db", "vm"}
 _OS_MAC_ROOT = {"system", "library", "applications", "private", "usr", "bin",
                 "sbin", "etc", "volumes", "cores"}
 _OS_WINDOWS = {"windows", "program files", "program files (x86)", "programdata"}
@@ -167,9 +170,21 @@ def protected_reason(path: str, fact: Optional[FileFact] = None) -> str:
         if root == "var":
             # /var is split: caches and tmp are designed to be purgeable,
             # system state is not. macOS resolves /var to /private/var,
-            # which the next check protects fully.
-            if len(parts) >= 2 and parts[1] in _OS_LINUX_VAR_PROTECTED:
+            # which the next branch handles with the same split.
+            if len(parts) >= 2 and parts[1] in _OS_VAR_PROTECTED:
                 return f"system directory: /var/{parts[1]}"
+        elif root == "private":
+            # macOS resolves /tmp to /private/tmp and /var to
+            # /private/var, so every temp directory on a Mac lands here.
+            # The purgeable temp areas stay cleanable exactly like their
+            # /var counterparts; everything else under /private, plus any
+            # system state under /private/var, stays protected.
+            if len(parts) >= 2 and parts[1] != "tmp":
+                if parts[1] == "var":
+                    if len(parts) >= 3 and parts[2] in _OS_VAR_PROTECTED:
+                        return f"system directory: /private/var/{parts[2]}"
+                else:
+                    return f"system or program directory: /private/{parts[1]}"
         elif root in _OS_LINUX or root in _OS_MAC_ROOT:
             if root == "library" and not _under_user_home(parts):
                 # /Library is protected; a user Library keeps its caches.
