@@ -57,6 +57,8 @@ def run_smoke(verbose: bool = True) -> bool:
             kind=APPROVE,
             timestamp="",
         )]
+        # The executor door needs a confirmed review, as in the real flow.
+        session.confirmed_at = "2026-01-01T00:00:00Z"
         approved, refusals = bind_decisions(session, session.decisions)
         if refusals or len(approved) != 1:
             if verbose:

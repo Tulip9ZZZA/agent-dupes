@@ -72,6 +72,8 @@ class ServerHarness(unittest.TestCase):
         make_git_repo(os.path.join(home, "projects/dirtyapp"), "dirty")
         write(home, "projects/dirtyapp/node_modules/greedy/index.js",
               b"module code greedy" * 10)
+        # A second single card, so a swipe can happen after confirming.
+        write(home, "Downloads/setup_tool.exe", b"MZ installer stub" * 100)
         return home
 
     def request(self, path: str, payload: dict | None = None) -> tuple[int, dict]:
@@ -359,6 +361,7 @@ class TestReviewP0CrashReconciliation(unittest.TestCase):
         session.decisions.append(Decision(proposal_id=proposal.id,
                                           proposal_digest=proposal.digest,
                                           kind=APPROVE, timestamp=""))
+        session.confirmed_at = "2026-01-01T00:00:00Z"
         from agentdupes.propose import bind_decisions
 
         approved, refusals = bind_decisions(session, session.decisions)
@@ -523,6 +526,7 @@ class TestReviewP0LastCopyProtected(unittest.TestCase):
         session.decisions.append(Decision(proposal_id=self.proposal.id,
                                           proposal_digest=self.proposal.digest,
                                           kind=APPROVE, timestamp=""))
+        session.confirmed_at = "2026-01-01T00:00:00Z"
         approved, refusals = bind_decisions(session, session.decisions)
         assert not refusals, refusals
         self.approved = approved
@@ -588,6 +592,83 @@ class TestReviewP0LastCopyProtected(unittest.TestCase):
                          "also approved to move")
         self.assertTrue(any("keeper" in f["why"] for f in report.failed))
         self.assertTrue(os.path.exists(item.path))
+
+
+class TestReviewP0ConfirmationRequired(ServerHarness):
+    """P0 item 6: quarantine ran with confirmed_at empty. The executor
+    door must refuse until the review screen was confirmed, and any
+    decision change after confirming invalidates the confirmation."""
+
+    def _session(self) -> ScanSession:
+        return ScanSession.load(self.session_path)
+
+    def _swipe(self, card_id: str, digest: str = "", kind: str = "approve") -> dict:
+        if not digest:
+            card = next(c for c in self.state()["cards"] if c["id"] == card_id)
+            digest = card["digest"]
+        status, body = self.request(
+            f"/api/decision?t={self.server.token}",
+            {"kind": kind, "proposal_ids": [{"id": card_id, "digest": digest}]})
+        assert status == 200, (status, body)
+        return body
+
+    def test_unconfirmed_decisions_never_bind(self) -> None:
+        from agentdupes.propose import bind_decisions
+
+        state = self.state()
+        card = next(c for c in state["cards"] if c["kind"] == "single")
+        self._swipe(card["id"], card["digest"])
+        session = self._session()
+        self.assertEqual(session.confirmed_at, "")
+        approved, refusals = bind_decisions(session, session.decisions)
+        self.assertEqual(approved, [],
+                         "nothing may reach the executor without a confirmed review")
+        self.assertTrue(any("confirm" in r["why"].lower() for r in refusals),
+                        refusals)
+
+    def test_confirmed_review_binds(self) -> None:
+        from agentdupes.propose import bind_decisions
+
+        state = self.state()
+        card = next(c for c in state["cards"] if c["kind"] == "single")
+        self._swipe(card["id"], card["digest"])
+        status, body = self.request(f"/api/confirm?t={self.server.token}", {})
+        self.assertEqual(status, 200)
+        self.assertTrue(body["confirmed_at"])
+        session = self._session()
+        approved, refusals = bind_decisions(session, session.decisions)
+        self.assertEqual(refusals, [])
+        self.assertTrue(approved)
+
+    def test_decision_after_confirm_invalidates_it(self) -> None:
+        state = self.state()
+        first = next(c for c in state["cards"] if c["kind"] == "single")
+        self._swipe(first["id"], first["digest"])
+        status, _ = self.request(f"/api/confirm?t={self.server.token}", {})
+        session = self._session()
+        self.assertTrue(session.confirmed_at)
+
+        second = next(c for c in self.state()["cards"]
+                      if c["kind"] == "single" and c["id"] not in state["decisions"]
+                      and c["id"] != first["id"])
+        self._swipe(second["id"], second["digest"])
+        session = self._session()
+        self.assertEqual(session.confirmed_at, "",
+                         "a new swipe after confirming must invalidate the "
+                         "confirmation, or quarantine would move unreviewed "
+                         "approvals")
+
+    def test_undo_after_confirm_invalidates_it(self) -> None:
+        state = self.state()
+        card = next(c for c in state["cards"] if c["kind"] == "single")
+        self._swipe(card["id"], card["digest"])
+        self.request(f"/api/confirm?t={self.server.token}", {})
+        status, _ = self.request(f"/api/undo?t={self.server.token}", {})
+        self.assertEqual(status, 200)
+        session = self._session()
+        self.assertEqual(session.confirmed_at, "",
+                         "undoing a decision changes the plan and must "
+                         "invalidate the confirmation")
 
 
 if __name__ == "__main__":

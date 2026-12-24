@@ -289,6 +289,9 @@ class SwipeServer:
                     stamp = decisions[-1].timestamp
                     while decisions and decisions[-1].timestamp == stamp:
                         decisions.pop()
+                    # The plan changed, so a confirmed review no longer
+                    # describes it.
+                    self.session.confirmed_at = ""
                     self.persist()
             return handler.send_json(self.state_payload())
 
@@ -333,6 +336,7 @@ class SwipeServer:
 
             existing = {d.proposal_id for d in self.session.decisions}
             stamp = _now_iso()
+            added = False
             for target in targets:
                 if target.id in existing:
                     continue
@@ -342,6 +346,11 @@ class SwipeServer:
                     kind=kind,
                     timestamp=stamp,
                 ))
+                added = True
+            # Any decision change invalidates a confirmed review: what was
+            # confirmed is no longer exactly what the session holds.
+            if added and self.session.confirmed_at:
+                self.session.confirmed_at = ""
             self.persist()
 
         return handler.send_json(self.state_payload())

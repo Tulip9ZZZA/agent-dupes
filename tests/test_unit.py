@@ -109,6 +109,8 @@ class ExecutorDetails(unittest.TestCase):
         self.session.decisions.append(Decision(proposal_id=proposal.id,
                                                proposal_digest=proposal.digest,
                                                kind=APPROVE, timestamp=""))
+        # Mirror the swipe app: confirm the review before binding.
+        self.session.confirmed_at = self.session.confirmed_at or "2026-01-01T00:00:00Z"
         approved, refusals = bind_decisions(self.session, self.session.decisions)
         self.assertEqual(refusals, [])
         return approved
@@ -129,6 +131,8 @@ class ExecutorDetails(unittest.TestCase):
         session2.decisions.append(Decision(proposal_id=proposal.id,
                                            proposal_digest=proposal.digest,
                                            kind=APPROVE, timestamp=""))
+        # Mirror the swipe app: confirm the review before binding.
+        session2.confirmed_at = "2026-01-01T00:00:00Z"
         approved2, _ = bind_decisions(session2, session2.decisions)
         report2 = quarantine_approved(self.config, approved2)
         self.assertEqual(len(report2.moved), 1)

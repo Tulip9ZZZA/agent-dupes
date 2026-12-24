@@ -313,6 +313,7 @@ def bind_decisions(
 
     A decision is honoured only when:
 
+    - the review was confirmed in the swipe app (session.confirmed_at),
     - its proposal id exists in this session,
     - its proposal digest matches the digest of the proposal as gated,
     - the proposal is still present with the same paths.
@@ -353,6 +354,13 @@ def bind_decisions(
             continue
         if decision.kind != APPROVE:
             continue  # keep and later decide nothing
+        if not session.confirmed_at:
+            refusals.append({
+                "proposal_id": decision.proposal_id,
+                "why": "the review was never confirmed in the swipe app, "
+                       "so this approval cannot reach the executor",
+            })
+            continue
 
         # The gate verdict is re-checked here: the proposal must still
         # pass, and every fact must still exist unchanged.

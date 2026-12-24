@@ -66,6 +66,9 @@ class EvalBase(unittest.TestCase):
                 kind=APPROVE,
                 timestamp="",
             ))
+        # The executor door only opens for a confirmed review, so the
+        # tests confirm here like the swipe app would.
+        session.confirmed_at = session.confirmed_at or "2026-01-01T00:00:00Z"
         approved, refusals = bind_decisions(session, session.decisions)
         assert not refusals, refusals
         return approved
