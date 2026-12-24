@@ -1,0 +1,15 @@
+{
+  "files_generated": 100010,
+  "generate_seconds": 20.74,
+  "scan_seconds": 68.45,
+  "propose_seconds": 7.83,
+  "python_heap_peak_during_scan_mb": 93.4,
+  "rss_after_scan_mb": 248.9,
+  "rss_after_propose_mb": 248.9,
+  "session_file_mb": 92.9,
+  "session_file_bytes": 97421659,
+  "facts": 100026,
+  "proposals": 701,
+  "unexamined_entries": 1,
+  "decisions": 0
+}
