@@ -1309,5 +1309,36 @@ class TestReviewP3FolderAsOneItem(unittest.TestCase):
                              "every member byte identical after restore")
 
 
+
+class TestReviewFinalPassWindowsGitPath(unittest.TestCase):
+    """propose.py must detect .git path components on Windows paths too."""
+
+    def test_windows_backslash_git_path_is_never_proposed(self) -> None:
+        from agentdupes.propose import build_proposals
+        from agentdupes.types import FileFact, ScanSession
+
+        session = ScanSession(created_at="2026-01-01T00:00:00Z", roots=["C:\\work"])
+        # Duplicate pair where one copy lives inside .git using backslashes,
+        # plus a large file inside .git using backslashes.
+        git_obj = "C:\\work\\repo\\.git\\objects\\pack\\big.pack"
+        git_dup = "C:\\work\\repo\\.git\\hooks\\dup.bin"
+        normal_dup = "C:\\work\\repo\\dup.bin"
+        for p, size, dup in (
+            (git_obj, 20 * 1024 * 1024, False),
+            (git_dup, 2 * 1024 * 1024, True),
+            (normal_dup, 2 * 1024 * 1024, True),
+        ):
+            session.facts[p] = FileFact(
+                path=p, size=size, allocated_size=size, mtime_ns=100,
+                sha256="b" * 64 if dup else "a" * 64,
+                kind="file", link_target="", link_resolved="", owner_app="",
+                git_state="", cloud_synced=False, in_use=False, file_type="",
+                is_duplicate=dup, duplicate_group=("b" * 64 if dup else ""),
+            )
+        proposals = build_proposals(session)
+        proposed_paths = [p for prop in proposals for p in prop.paths + prop.item_ids]
+        self.assertNotIn(git_obj, proposed_paths)
+        self.assertNotIn(git_dup, proposed_paths)
+
 if __name__ == "__main__":
     unittest.main()

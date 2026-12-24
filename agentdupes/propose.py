@@ -38,6 +38,11 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+
+def _in_git_dir(path: str) -> bool:
+    return any(part.lower() == ".git" for part in path.replace("\\", "/").split("/"))
+
+
 def _proposal_id(prefix: str, paths: list[str]) -> str:
     blob = "\n".join(sorted(paths)).encode("utf-8")
     return f"{prefix}-{hashlib.sha256(blob).hexdigest()[:10]}"
@@ -66,7 +71,7 @@ def _folder_proposals(session: ScanSession) -> tuple[list[Proposal], set[str]]:
                  if p.startswith(prefix)
                  and f.kind == "file" and not f.protected
                  and (not f.note or f.note == TOO_LARGE_NOTE)
-                 and ".git" not in p.split("/")]
+                 and not _in_git_dir(p)]
         if not files:
             continue
         claimed.add(d)
@@ -128,7 +133,7 @@ def build_proposals(session: ScanSession) -> list[Proposal]:
                 # is computed if the item is ever about to move.
                 unknown_large.append(path)
             continue
-        if ".git" in path.split("/"):
+        if _in_git_dir(path):
             continue  # git internals belong to the repository, never junk
 
         if fact.is_duplicate:
@@ -247,7 +252,7 @@ def _duplicate_proposals(session: ScanSession) -> list[Proposal]:
     groups: dict[str, list[str]] = {}
     for path, fact in session.facts.items():
         if fact.is_duplicate and fact.kind == "file" and not fact.note \
-                and not fact.in_use and ".git" not in path.split("/"):
+                and not fact.in_use and not _in_git_dir(path):
             groups.setdefault(fact.duplicate_group, []).append(path)
 
     proposals: list[Proposal] = []
