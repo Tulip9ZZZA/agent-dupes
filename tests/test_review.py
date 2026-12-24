@@ -778,5 +778,88 @@ class TestReviewP1AgentExplanationKept(unittest.TestCase):
                         "the swipe card must say the explanation is the AI's")
 
 
+class TestReviewP1LargeFilesVisible(unittest.TestCase):
+    """P1 item 8: files over the hash limit are not hashed, not proposed
+    and not even listed. They must all be listed, hashing stays lazy
+    (equal size duplicate candidates and items about to move), and an
+    approved large file is hashed before it moves."""
+
+    BIG = 200  # bytes, above the test hash limit of 64
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="agentdupes-review8-")
+        self.root = self._tmp.name
+        os.environ["AGENTDUPES_HOME"] = os.path.join(self.root, "data")
+        Config().ensure_dirs()
+        home = os.path.join(self.root, "home")
+        payload = os.urandom(self.BIG)
+        write(home, "Movies/big1.bin", payload)
+        write(home, "Movies/big2.bin", payload)          # same size + content
+        write(home, "Movies/big3.bin", os.urandom(self.BIG - 8))  # unique size
+        write(home, "Movies/big4.bin", os.urandom(self.BIG + 40))  # unique size
+        write(home, "Documents/notes.txt", b"small" * 30)
+        self.home = home
+        self.config = Config()
+        self.config.ensure_dirs()
+        self.session = Scanner(max_hash_bytes=64).scan_roots([home])
+        build_proposals(self.session)
+
+    def tearDown(self) -> None:
+        os.environ.pop("AGENTDUPES_HOME", None)
+        self._tmp.cleanup()
+
+    def _fact(self, rel: str):
+        return self.session.fact_for(os.path.join(self.home, rel))
+
+    def test_unique_large_files_are_listed_as_cards(self) -> None:
+        for rel in ("Movies/big3.bin", "Movies/big4.bin"):
+            fact = self._fact(rel)
+            self.assertEqual(fact.sha256, "", "precondition: not hashed")
+            proposal = next((p for p in self.session.proposals
+                             if p.paths == [fact.path]), None)
+            self.assertIsNotNone(proposal, f"{rel} must be listed, not vanished")
+            self.assertEqual(proposal.tier, INSPECT)
+            self.assertTrue(any("too large" in e for e in proposal.evidence),
+                            f"{rel} evidence must say it was not hashed")
+
+    def test_equal_size_large_files_become_duplicate_candidates(self) -> None:
+        f1, f2 = self._fact("Movies/big1.bin"), self._fact("Movies/big2.bin")
+        self.assertTrue(f1.sha256 and f2.sha256,
+                        "equal size candidates are hashed lazily")
+        self.assertEqual(f1.sha256, f2.sha256)
+        self.assertTrue(f1.is_duplicate and f2.is_duplicate)
+        dup = next(p for p in self.session.proposals if p.category == "duplicate"
+                   and {f1.path, f2.path} & set(p.paths))
+        self.assertEqual(dup.tier, SAFE)
+        self.assertEqual(len(dup.paths), 1,
+                         "one copy moves, the keeper stays")
+
+    def test_unique_large_file_is_never_hashed_lazily(self) -> None:
+        # Only duplicate candidates of equal size are hashed: a unique
+        # large file stays unhashed until it is about to move.
+        self.assertEqual(self._fact("Movies/big4.bin").sha256, "")
+
+    def test_approving_a_large_card_hashes_before_the_move(self) -> None:
+        from agentdupes.executor import quarantine_approved, verify_batch
+        from agentdupes.propose import bind_decisions
+        from agentdupes.types import APPROVE, Decision
+
+        path = self._fact("Movies/big3.bin").path
+        proposal = next(p for p in self.session.proposals if p.paths == [path])
+        self.session.decisions.append(Decision(proposal_id=proposal.id,
+                                               proposal_digest=proposal.digest,
+                                               kind=APPROVE, timestamp=""))
+        self.session.confirmed_at = "2026-01-01T00:00:00Z"
+        approved, refusals = bind_decisions(self.session, self.session.decisions)
+        self.assertEqual(refusals, [])
+        self.assertEqual(len(approved), 1)
+        self.assertTrue(approved[0].sha256,
+                        "the digest is computed when the item is about to move")
+        report = quarantine_approved(self.config, approved)
+        self.assertEqual(report.moved, [path])
+        check = verify_batch(self.config, report.batch.batch_id)
+        self.assertEqual(check["problems"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -31,8 +31,12 @@ CLOUD_COMPONENTS = {
 # A file touched this many seconds before the scan is treated as in use.
 IN_USE_WINDOW_SECONDS = 60
 
-# Files above this size are not hashed and can never be proposed.
+# Files above this size are not hashed during the walk. They are all
+# listed, hashed lazily when they matter: as equal size duplicate
+# candidates, or right before such an item is allowed to move.
 DEFAULT_MAX_HASH_BYTES = 512 * 1024 * 1024
+
+TOO_LARGE_NOTE = "too large to hash, listed for review"
 
 
 def _utc_now_iso() -> str:
@@ -96,6 +100,7 @@ class Scanner:
             if not os.path.exists(root):
                 raise FileNotFoundError(f"scan root does not exist: {root}")
             self._walk(session, root)
+        self._lazy_hash_candidates(session)
         self._mark_duplicates(session)
         return session
 
@@ -195,7 +200,7 @@ class Scanner:
         digest = ""
         ftype = ""
         if too_large:
-            note = "too large to hash, never proposed"
+            note = TOO_LARGE_NOTE
         else:
             try:
                 digest = compute_sha256(path)
@@ -241,8 +246,41 @@ class Scanner:
         return age < IN_USE_WINDOW_SECONDS
 
     # ------------------------------------------------------------------
-    # Exact duplicate detection
+    # Lazy hashing and exact duplicate detection
     # ------------------------------------------------------------------
+
+    def _lazy_hash_candidates(self, session: ScanSession) -> None:
+        """Hash large files only where the digest can change the outcome.
+
+        Every file above the hash limit stays unhashed during the walk.
+        The only reason to hash one now is duplicate detection between
+        equal size candidates: files with the same byte size are grouped,
+        and only groups with two or more members are hashed. Unique large
+        files stay unhashed and are listed instead; their digest is
+        computed when and if such an item is about to move.
+        """
+        by_size: dict[int, list[str]] = {}
+        for path, fact in session.facts.items():
+            if fact.kind != "file" or fact.sha256 or fact.note != TOO_LARGE_NOTE:
+                continue
+            if fact.in_use or self._git_internals(path):
+                continue
+            by_size.setdefault(fact.size, []).append(path)
+
+        for size, paths in by_size.items():
+            if len(paths) < 2:
+                continue
+            for path in paths:
+                try:
+                    digest = compute_sha256(path)
+                    ftype = sniff_type(path)
+                except OSError:
+                    continue  # stays listed, never silently proposed
+                fact = session.facts[path]
+                session.facts[path] = FileFact(
+                    **{**fact.__dict__, "sha256": digest,
+                       "file_type": ftype or fact.file_type, "note": ""},
+                )
 
     def _mark_duplicates(self, session: ScanSession) -> None:
         """Group regular files by digest. The digest is already computed.

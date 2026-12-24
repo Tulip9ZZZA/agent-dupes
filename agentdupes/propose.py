@@ -22,6 +22,7 @@ from .rules import (
     UNKNOWN_INVESTIGATE_BYTES,
     classify,
 )
+from .scanner import TOO_LARGE_NOTE
 from .types import (
     CAUTION,
     INSPECT,
@@ -53,9 +54,16 @@ def build_proposals(session: ScanSession) -> list[Proposal]:
     tiny: list[str] = []
 
     for path, fact in sorted(session.facts.items()):
-        if fact.kind != "file" or fact.note or fact.protected:
+        if fact.kind != "file" or fact.protected:
             continue
+        if fact.note and fact.note != TOO_LARGE_NOTE:
+            continue  # modified during scan, unreadable: reported, not carded
         if not fact.sha256:
+            if fact.note == TOO_LARGE_NOTE:
+                # Above the hash limit and unique in size, so nothing was
+                # hashed yet. Listed as one Inspect card each; the digest
+                # is computed if the item is ever about to move.
+                unknown_large.append(path)
             continue
         if ".git" in path.split("/"):
             continue  # git internals belong to the repository, never junk
@@ -85,6 +93,10 @@ def build_proposals(session: ScanSession) -> list[Proposal]:
     # Unknown large files: one card each, Inspect, queued for the agent.
     for path in unknown_large:
         fact = session.facts[path]
+        evidence = [f"{fact.size} bytes, type {fact.file_type or 'unknown'}"]
+        if fact.note == TOO_LARGE_NOTE:
+            evidence.append("too large to hash during the scan, the digest "
+                            "is verified right before any move")
         proposal = Proposal(
             id=_proposal_id("U", [path]),
             item_ids=[path],
@@ -92,7 +104,7 @@ def build_proposals(session: ScanSession) -> list[Proposal]:
             category="unknown-large",
             tier=INSPECT,
             reason="large file no rule can explain, worth a look before deciding",
-            evidence=[f"{fact.size} bytes, type {fact.file_type or 'unknown'}"],
+            evidence=evidence,
             what_breaks="unknown until it is investigated",
             how_to_restore="from quarantine, if there is another copy anywhere",
             source="rules",
@@ -395,12 +407,35 @@ def bind_decisions(
 
         for path in proposal.paths:
             fact = session.fact_for(path)
-            if fact is None or fact.kind != "file" or not fact.sha256:
+            if fact is None or fact.kind != "file":
                 refusals.append({
                     "proposal_id": decision.proposal_id,
-                    "why": f"item is not a hashable scanned file: {path}",
+                    "why": f"item is not a scanned regular file: {path}",
                 })
                 continue
+            digest = fact.sha256
+            if not digest:
+                # The only kind of item allowed without a scan time digest
+                # is a too large to hash file, and only at the moment it is
+                # about to move. Hash it now; the executor still verifies
+                # size and mtime against the scan and the digest against
+                # this moment.
+                if fact.note != TOO_LARGE_NOTE:
+                    refusals.append({
+                        "proposal_id": decision.proposal_id,
+                        "why": f"item is not a hashable scanned file: {path}",
+                    })
+                    continue
+                from .hash import compute_sha256
+
+                try:
+                    digest = compute_sha256(fact.path)
+                except OSError:
+                    refusals.append({
+                        "proposal_id": decision.proposal_id,
+                        "why": f"could not hash before the move: {path}",
+                    })
+                    continue
             keeper_path, keeper_size, keeper_mtime, keeper_sha = \
                 _keeper_of(session, proposal)
             if proposal.category == "duplicate" and not keeper_path:
@@ -415,7 +450,7 @@ def bind_decisions(
                 path=fact.path,
                 size=fact.size,
                 mtime_ns=fact.mtime_ns,
-                sha256=fact.sha256,
+                sha256=digest,
                 category=proposal.category,
                 tier=proposal.tier,
                 keeper_path=keeper_path,
