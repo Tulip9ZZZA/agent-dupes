@@ -999,5 +999,35 @@ class TestReviewP2MacOSPrivatePrefix(unittest.TestCase):
         self.assertTrue(protected_reason("/var/log/syslog"))
 
 
+class TestReviewP2MarkAtHeaderSize(unittest.TestCase):
+    """P2 item 13: the header sized mark must be the cards without the
+    word agent, which is unreadable at that size."""
+
+    APP = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                       "agentdupes", "app.html")
+    ASSETS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                          "assets")
+
+    def test_header_mark_has_no_glyph_paths(self) -> None:
+        with open(self.APP, encoding="utf-8") as fh:
+            html = fh.read()
+        start = html.find('<svg class="mark"')
+        self.assertNotEqual(start, -1, "the app header mark is missing")
+        end = html.find("</svg>", start)
+        header_svg = html[start:end]
+        self.assertNotIn("scale(0.02", header_svg,
+                         "the word agent is unreadable at header size, "
+                         "use the cards only")
+
+    def test_cards_only_mark_asset_exists(self) -> None:
+        for name in ("agent-dupes-mark-cards.svg", "agent-dupes-mark-cards-dark.svg"):
+            path = os.path.join(self.ASSETS, name)
+            self.assertTrue(os.path.exists(path), f"{name} missing")
+            with open(path, encoding="utf-8") as fh:
+                svg = fh.read()
+            self.assertNotIn("scale(0.02", svg,
+                             f"{name} must not carry the word agent")
+
+
 if __name__ == "__main__":
     unittest.main()
