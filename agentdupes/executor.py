@@ -86,6 +86,23 @@ def _keeper_intact(item: ApprovedItem) -> tuple[bool, str]:
 _current_batch_items: list[ApprovedItem] = []
 
 
+def _prune_empty_dirs(top: str) -> None:
+    """Remove a directory tree bottom up, but only what is actually empty."""
+    if not os.path.isdir(top) or os.path.islink(top):
+        return
+    try:
+        for entry in os.listdir(top):
+            child = os.path.join(top, entry)
+            if os.path.isdir(child) and not os.path.islink(child):
+                _prune_empty_dirs(child)
+    except OSError:
+        return
+    try:
+        os.rmdir(top)  # succeeds only when the directory is empty
+    except OSError:
+        pass
+
+
 def quarantine_approved(config, approved: list[ApprovedItem],
                         report: ExecutorReport | None = None) -> ExecutorReport:
     """Quarantine a list of ApprovedItem, the only accepted input type.
@@ -93,7 +110,8 @@ def quarantine_approved(config, approved: list[ApprovedItem],
     The manifest is written before the batch starts and updated after each
     move. A crash mid-batch leaves every moved file restorable. Duplicate
     items re-verify their keeper right before each move, so the last copy
-    of anything never moves.
+    of anything never moves. Folder moves are all or nothing: one file
+    inside a folder that changed after the scan blocks the whole folder.
     """
     report = report or ExecutorReport()
     if not approved:
@@ -105,9 +123,30 @@ def quarantine_approved(config, approved: list[ApprovedItem],
     _current_batch_items.extend(approved)
     items_by_path = {item.path: item for item in approved}
 
+    # All or nothing per folder: verify every file of a folder first.
+    folder_roots: dict[str, list[ApprovedItem]] = {}
+    for item in approved:
+        if item.folder_root:
+            folder_roots.setdefault(item.folder_root, []).append(item)
+    blocked_folders: set[str] = set()
+    for root, items in folder_roots.items():
+        for item in items:
+            if not verify_unchanged(item.path, item.size, item.mtime_ns,
+                                    item.sha256):
+                blocked_folders.add(root)
+                break
+
     try:
         for entry in batch.entries:
             item = items_by_path.get(entry.original_path)
+            if item is not None and item.folder_root and item.folder_root in blocked_folders:
+                entry.status = "failed"
+                entry.error = ("another file in this folder changed after "
+                               "the scan, moving none of it")
+                report.failed.append({"path": entry.original_path,
+                                      "why": entry.error})
+                save_batch(config, batch)
+                continue
             if item is not None and item.keeper_path:
                 ok, why = _keeper_intact(item)
                 if not ok:
@@ -127,6 +166,11 @@ def quarantine_approved(config, approved: list[ApprovedItem],
             # Durable update after every single move, so a kill mid-batch
             # still leaves a manifest that describes reality exactly.
             save_batch(config, batch)
+
+        # The moved folder trees are gone, not sitting there empty.
+        for root in folder_roots:
+            if root not in blocked_folders:
+                _prune_empty_dirs(root)
     finally:
         _current_batch_items.clear()
 
@@ -354,6 +398,15 @@ def restore_batch(config, batch_id: str, report: ExecutorReport | None = None) -
         return report
 
     _reconcile_planned(batch, report)
+
+    # The folder itself comes back, even if some files inside conflict.
+    folder_roots = {e.folder_root for e in batch.entries
+                    if e.folder_root and e.status != "planned"}
+    for root in folder_roots:
+        try:
+            os.makedirs(root, exist_ok=True)
+        except OSError:
+            pass
 
     for entry in batch.entries:
         if entry.status != "moved":

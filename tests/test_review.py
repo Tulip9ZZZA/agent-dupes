@@ -13,6 +13,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -63,8 +64,11 @@ class ServerHarness(unittest.TestCase):
         home = os.path.join(self.root, "home")
         # One clean Safe cache for the caches group.
         write(home, ".cache/pip/download/wheels-6/pkg.whl", b"wheel bytes" * 40)
-        # Safe build output in a project without git trouble.
+        # Safe file level build output in a project without git trouble.
+        # A marker build folder stays a file proposal, so the builds group
+        # card exists here next to the folder cards.
         write(home, "projects/myapp/package.json", b'{"name": "myapp"}\n')
+        write(home, "projects/myapp/build/out.js", b"build output" * 10)
         write(home, "projects/myapp/node_modules/left-pad/index.js",
               b"module code left-pad" * 10)
         # Build output inside a dirty repository: the gate must raise it.
@@ -73,6 +77,12 @@ class ServerHarness(unittest.TestCase):
         make_git_repo(os.path.join(home, "projects/dirtyapp"), "dirty")
         write(home, "projects/dirtyapp/node_modules/greedy/index.js",
               b"module code greedy" * 10)
+        # Age the folder directories: a fresh mtime counts as in use and
+        # the gate skips in use items, folders included.
+        old = time.time() - 3 * 86400
+        for rel in ("projects/myapp/node_modules", "projects/myapp/node_modules/left-pad",
+                    "projects/dirtyapp/node_modules", "projects/myapp/build"):
+            os.utime(os.path.join(home, rel), (old, old))
         # A second single card, so a swipe can happen after confirming.
         write(home, "Downloads/setup_tool.exe", b"MZ installer stub" * 100)
         return home
@@ -1125,6 +1135,178 @@ class TestReviewP3OneSentence(unittest.TestCase):
         moved_file = os.path.join(self.home, "Downloads/setup_tool.exe")
         self.assertFalse(os.path.exists(moved_file),
                          "the approved installer actually moved")
+
+
+class TestReviewP3FolderAsOneItem(unittest.TestCase):
+    """P3 item 16: a build folder is one thing with a total size and a
+    file count, not thousands of files. If anything inside needs Inspect
+    the whole folder does. Every file is verified before anything moves,
+    and restore brings the folder back as it was."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="agentdupes-review16-")
+        self.root = self._tmp.name
+        os.environ["AGENTDUPES_HOME"] = os.path.join(self.root, "data")
+        self.config = Config()
+        self.config.ensure_dirs()
+        home = os.path.join(self.root, "home")
+        write(home, "projects/myapp/package.json", b'{"name": "myapp"}\n')
+        write(home, "projects/myapp/node_modules/left-pad/index.js", b"module code" * 10)
+        write(home, "projects/myapp/node_modules/left-pad/package.json", b'{"n":"lp"}')
+        write(home, "projects/myapp/node_modules/deep/nested/util.js", b"util" * 30)
+        write(home, "projects/myapp/__pycache__/lib.cpython-312.pyc", b"bytecode" * 20)
+        make_git_repo(os.path.join(home, "projects/dirtyapp"), "dirty")
+        write(home, "projects/dirtyapp/node_modules/greedy/index.js", b"module greedy" * 10)
+        # Age the directories too: a fresh mtime means in use, and the
+        # gate skips in use items, folders included.
+        old = time.time() - 3 * 86400
+        for rel in ("projects/myapp/node_modules", "projects/myapp/node_modules/left-pad",
+                    "projects/myapp/node_modules/deep", "projects/myapp/node_modules/deep/nested",
+                    "projects/myapp/__pycache__", "projects/dirtyapp/node_modules"):
+            os.utime(os.path.join(home, rel), (old, old))
+        self.home = home
+        self.session = Scanner().scan_roots([home])
+        build_proposals(self.session)
+
+    def tearDown(self) -> None:
+        os.environ.pop("AGENTDUPES_HOME", None)
+        self._tmp.cleanup()
+
+    def _folder(self, rel: str):
+        d = os.path.join(self.home, rel)
+        return next((p for p in self.session.proposals if p.paths == [d]), None)
+
+    def test_folder_proposal_covers_the_whole_tree(self) -> None:
+        proposal = self._folder("projects/myapp/node_modules")
+        self.assertIsNotNone(proposal, "the folder must be proposed as one item")
+        self.assertEqual(proposal.tier, SAFE)
+        self.assertEqual(proposal.group, "builds")
+        self.assertEqual(len(proposal.item_ids), 3)
+        self.assertTrue(any("3 files" in e for e in proposal.evidence))
+        total = sum(self.session.facts[p].size for p in proposal.item_ids)
+        self.assertTrue(any(str(total) in e for e in proposal.evidence))
+
+    def test_no_individual_proposals_inside_the_folder(self) -> None:
+        inner = os.path.join(self.home, "projects/myapp/node_modules/left-pad/index.js")
+        for proposal in self.session.proposals:
+            self.assertNotIn(inner, proposal.paths,
+                             "files inside a proposed folder must not be "
+                             "proposed again on their own")
+
+    def test_dirty_repo_folder_raises_to_inspect(self) -> None:
+        proposal = self._folder("projects/dirtyapp/node_modules")
+        self.assertIsNotNone(proposal)
+        self.assertEqual(proposal.tier, INSPECT,
+                         "anything inside needing Inspect raises the whole folder")
+
+    def test_card_shows_total_size_and_file_count(self) -> None:
+        from agentdupes.server import build_cards
+
+        proposal = self._folder("projects/myapp/node_modules")
+        cards = build_cards(self.session)
+        card = next(c for c in cards if c["id"] == proposal.id)
+        self.assertEqual(card["kind"], "single")
+        self.assertEqual(len(card["items"]), 1, "one folder, one card item")
+        expected = sum(self.session.facts[p].size for p in proposal.item_ids)
+        self.assertEqual(card["total_size"], expected)
+        self.assertIn("3 files", card["items"][0]["note"])
+
+    def test_swipe_moves_verifies_and_restores_the_folder(self) -> None:
+        from agentdupes.executor import quarantine_approved, restore_batch
+        from agentdupes.propose import bind_decisions
+        from agentdupes.types import APPROVE, Decision
+
+        proposal = self._folder("projects/myapp/node_modules")
+        contents = {p: open(p, "rb").read() for p in proposal.item_ids}
+        self.session.decisions.append(Decision(proposal_id=proposal.id,
+                                               proposal_digest=proposal.digest,
+                                               kind=APPROVE, timestamp=""))
+        self.session.confirmed_at = "2026-01-01T00:00:00Z"
+        approved, refusals = bind_decisions(self.session, self.session.decisions)
+        self.assertEqual(refusals, [])
+        self.assertEqual(len(approved), 3, "one ApprovedItem per file")
+        self.assertTrue(all(a.folder_root == proposal.paths[0] for a in approved))
+
+        report = quarantine_approved(self.config, approved)
+        self.assertEqual(len(report.moved), 3)
+        self.assertEqual(report.failed, [])
+        self.assertFalse(os.path.exists(proposal.paths[0]),
+                         "the emptied folder tree is pruned after the move")
+
+        restore = restore_batch(self.config, report.batch.batch_id)
+        self.assertEqual(len(restore.restored), 3)
+        self.assertTrue(os.path.isdir(proposal.paths[0]),
+                        "the folder comes back")
+        for path, data in contents.items():
+            self.assertTrue(os.path.exists(path), path)
+            self.assertEqual(open(path, "rb").read(), data,
+                             "every file byte identical after restore")
+
+    def test_changed_file_blocks_the_whole_folder(self) -> None:
+        from agentdupes.executor import quarantine_approved
+        from agentdupes.propose import bind_decisions
+        from agentdupes.types import APPROVE, Decision
+
+        proposal = self._folder("projects/myapp/node_modules")
+        self.session.decisions.append(Decision(proposal_id=proposal.id,
+                                               proposal_digest=proposal.digest,
+                                               kind=APPROVE, timestamp=""))
+        self.session.confirmed_at = "2026-01-01T00:00:00Z"
+        approved, _ = bind_decisions(self.session, self.session.decisions)
+        # Change one file inside the folder after the decisions.
+        victim = approved[0]
+        with open(victim.path, "ab") as fh:
+            fh.write(b"changed after the scan")
+
+        report = quarantine_approved(self.config, approved)
+        self.assertEqual(report.moved, [],
+                         "one changed file must block the whole folder")
+        self.assertEqual(len(report.failed), 3)
+        for path in proposal.item_ids:
+            self.assertTrue(os.path.exists(path), path)
+
+    def test_too_large_file_inside_folder_is_included_and_shown(self) -> None:
+        """A file over the hash limit inside a build folder must not
+        vanish: it travels with the folder, the folder is shown at
+        Inspect because nothing proves the unhashed file regenerates,
+        bind hashes it before the move, and the folder restores."""
+        from agentdupes.executor import quarantine_approved, restore_batch
+        from agentdupes.propose import bind_decisions
+        from agentdupes.types import APPROVE, Decision
+
+        write(self.home, "projects/myapp/node_modules/huge.blob", os.urandom(100))
+        old = time.time() - 3 * 86400
+        os.utime(os.path.join(self.home, "projects/myapp/node_modules"), (old, old))
+        os.utime(os.path.join(self.home, "projects/myapp/node_modules/huge.blob"),
+                 (old, old))
+        session = Scanner(max_hash_bytes=64).scan_roots([self.home])
+        build_proposals(session)
+        d = os.path.join(self.home, "projects/myapp/node_modules")
+        proposal = next(p for p in session.proposals if p.paths == [d])
+        self.assertIn(os.path.join(d, "huge.blob"), proposal.item_ids,
+                      "the too large member is listed with the folder")
+        self.assertEqual(proposal.tier, INSPECT,
+                         "an unhashed member cannot be proven, so the "
+                         "whole folder is shown at Inspect")
+
+        contents = {p: open(p, "rb").read() for p in proposal.item_ids}
+        session.decisions.append(Decision(proposal_id=proposal.id,
+                                          proposal_digest=proposal.digest,
+                                          kind=APPROVE, timestamp=""))
+        session.confirmed_at = "2026-01-01T00:00:00Z"
+        approved, refusals = bind_decisions(session, session.decisions)
+        self.assertEqual(refusals, [])
+        self.assertTrue(all(a.sha256 for a in approved),
+                        "bind hashed every member, the big one included")
+
+        report = quarantine_approved(self.config, approved)
+        self.assertEqual(len(report.moved), len(proposal.item_ids))
+        self.assertFalse(os.path.exists(d), "folder pruned after the move")
+        restore = restore_batch(self.config, report.batch.batch_id)
+        self.assertEqual(len(restore.restored), len(proposal.item_ids))
+        for path, data in contents.items():
+            self.assertEqual(open(path, "rb").read(), data,
+                             "every member byte identical after restore")
 
 
 if __name__ == "__main__":

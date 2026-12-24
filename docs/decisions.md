@@ -113,16 +113,20 @@ gate on very large duplicate proposals. Both are measured, neither is
 urgent for a real home, where a scan covers a chosen root and not the
 whole disk.
 
-## 2026-12-24: P3 status: one sentence flow shipped, folder item left as a patch
+## 2026-12-24: P3 status: one sentence flow and folders as one item shipped
 
 P3-15 (agentdupes run, the one sentence flow) is done with an end to end
-test over real HTTP. P3-16 (folders as one item) was implemented across
-rules, propose, policy, bind, executor and the swipe cards, but its six
-tests still failed when the step budget ran out, so instead of committing
-a half working feature the whole experiment is preserved as
-docs/p3-16-wip.patch and the tree stays at the last all green state. The
-likely remaining bug is in the folder claim logic, not in the safety
-layers. P3-17 (deeper investigation), P3-18 (plain words everywhere) and
-P3-19 (honest finish screen) were not started, in the order the review
-required. They continue from the patch and this log in a follow-up
-session.
+test over real HTTP. P3-16 (folders as one item) started as an experiment
+that was saved as docs/p3-16-wip.patch when its six tests failed. The root
+cause turned out to be one line: bind_decisions computed folder_root but
+never passed it into ApprovedItem, so the executor's all or nothing folder
+verification, the pruning and the folder restore never engaged. With the
+field wired, all six tests pass, plus a seventh: a too large to hash file
+inside a build folder travels with the folder (bind hashes it before the
+move) and the folder is shown at Inspect, because nothing proves that one
+unhashed member regenerates. Nothing inside a claimed folder can vanish.
+The safety layers were not touched: the gate floors, the per file
+re-verification and the keeper checks keep their exact semantics, and the
+review harness still proves a Safe group card cannot reach a hidden
+Inspect folder. P3-17 (deeper investigation), P3-18 (plain words
+everywhere) and P3-19 (honest finish screen) remain, in that order.

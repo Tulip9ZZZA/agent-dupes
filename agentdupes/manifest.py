@@ -63,6 +63,7 @@ def fresh_batch(config, approved) -> Batch:
                 sha256=item.sha256,
                 status="planned",
                 keeper_path=getattr(item, "keeper_path", ""),
+                folder_root=getattr(item, "folder_root", ""),
             )
             for item in approved
         ],

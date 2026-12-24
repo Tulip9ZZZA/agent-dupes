@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from .policy import gate_proposal, honest_reclaim_bytes
 from .rules import (
     CARD_MIN_BYTES,
+    FOLDER_COMPONENTS,
     UNKNOWN_BUDGET_BYTES,
     UNKNOWN_INVESTIGATE_BYTES,
     classify,
@@ -42,6 +43,53 @@ def _proposal_id(prefix: str, paths: list[str]) -> str:
     return f"{prefix}-{hashlib.sha256(blob).hexdigest()[:10]}"
 
 
+def _folder_proposals(session: ScanSession) -> tuple[list[Proposal], set[str]]:
+    """Propose well known build folders as ONE item each (P3-16).
+
+    The card shows a total size and a file count instead of thousands of
+    files. Returns the proposals plus the set of folder roots, so the
+    file loop below skips everything inside them. Nesting claims the
+    outermost folder only. Empty folders propose nothing.
+    """
+    dirs = [p for p, f in session.facts.items()
+            if f.kind == "dir" and not f.protected and not f.note
+            and os.path.basename(p).lower() in FOLDER_COMPONENTS]
+    dirs.sort(key=len)  # outermost first
+    claimed: set[str] = set()
+    proposals: list[Proposal] = []
+    for d in dirs:
+        prefix = d.rstrip(os.sep) + os.sep
+        if any(c.startswith(prefix) for c in claimed) \
+                or any(d.startswith(c.rstrip(os.sep) + os.sep) for c in claimed):
+            continue
+        files = [p for p, f in session.facts.items()
+                 if p.startswith(prefix)
+                 and f.kind == "file" and not f.protected
+                 and (not f.note or f.note == TOO_LARGE_NOTE)
+                 and ".git" not in p.split("/")]
+        if not files:
+            continue
+        claimed.add(d)
+        total = sum(session.facts[p].size for p in files)
+        proposals.append(Proposal(
+            id=_proposal_id("F", [d]),
+            item_ids=files,
+            paths=[d],
+            category="build-output",
+            tier=SAFE,
+            reason=f"build folder: {os.path.basename(d)}, {len(files)} files, "
+                   "produced again by the next install or build",
+            evidence=[f"{len(files)} files, {total} bytes in one folder",
+                      "moved as one thing, every file verified first",
+                      "restored as the whole folder"],
+            what_breaks="the next build or install of that project runs from scratch",
+            how_to_restore="restore the batch and the folder comes back as it was",
+            source="rules",
+            group="builds",
+        ))
+    return proposals, claimed
+
+
 def build_proposals(session: ScanSession) -> list[Proposal]:
     """Rule based proposals, plus the unknown bucket for the agent.
 
@@ -53,8 +101,23 @@ def build_proposals(session: ScanSession) -> list[Proposal]:
     unknown_small: list[str] = []
     tiny: list[str] = []
 
+    # Folders first: a whole build folder is one item, and the files
+    # inside it are covered by that item instead of their own cards.
+    folder_proposals, folder_roots = _folder_proposals(session)
+    proposals.extend(folder_proposals)
+
+    def inside_folder(path: str) -> bool:
+        return any(path.startswith(r.rstrip(os.sep) + os.sep)
+                   for r in folder_roots)
+
     for path, fact in sorted(session.facts.items()):
         if fact.kind != "file" or fact.protected:
+            continue
+        if inside_folder(path) and (not fact.note or fact.note == TOO_LARGE_NOTE):
+            # Everything inside a proposed folder travels with the folder,
+            # including too large to hash files (bind hashes them before
+            # the move). Other notes fall through to the normal handling
+            # so they are never silently swallowed by the folder claim.
             continue
         if fact.note and fact.note != TOO_LARGE_NOTE:
             continue  # modified during scan, unreadable: reported, not carded
@@ -412,7 +475,16 @@ def bind_decisions(
             })
             continue
 
-        for path in proposal.paths:
+        # A folder proposal moves every file inside it as one item.
+        first_fact = session.fact_for(proposal.paths[0]) if proposal.paths else None
+        if first_fact is not None and first_fact.kind == "dir" and proposal.item_ids:
+            move_paths = list(proposal.item_ids)
+            folder_root = proposal.paths[0]
+        else:
+            move_paths = list(proposal.paths)
+            folder_root = ""
+
+        for path in move_paths:
             fact = session.fact_for(path)
             if fact is None or fact.kind != "file":
                 refusals.append({
@@ -464,6 +536,7 @@ def bind_decisions(
                 keeper_size=keeper_size,
                 keeper_mtime_ns=keeper_mtime,
                 keeper_sha256=keeper_sha,
+                folder_root=folder_root,
             ))
 
     return approved, refusals

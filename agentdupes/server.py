@@ -72,6 +72,38 @@ def build_cards(session: ScanSession) -> list[dict]:
     groups: dict[str, dict] = {}
 
     for proposal in session.proposals:
+        first_fact = session.fact_for(proposal.paths[0]) if proposal.paths else None
+        if first_fact is not None and first_fact.kind == "dir" \
+                and proposal.item_ids:
+            # A folder proposed as one thing: one card, total size, count.
+            files = [session.fact_for(p) for p in proposal.item_ids]
+            files = [f for f in files if f is not None]
+            total = sum(f.size for f in files)
+            items = [{
+                "path": first_fact.path,
+                "name": os.path.basename(first_fact.path),
+                "size": total,
+                "size_text": _fmt_bytes(total),
+                "is_image": False,
+                "keeper": False,
+                "note": f"{len(files)} files in one folder",
+            }]
+            cards.append({
+                "id": proposal.id,
+                "digest": proposal.digest,
+                "kind": "single",
+                "tier": proposal.tier,
+                "category": proposal.category,
+                "reason": proposal.reason,
+                "what_breaks": proposal.what_breaks,
+                "how_to_restore": proposal.how_to_restore,
+                "evidence": proposal.evidence,
+                "agent_explained": proposal.agent_explained,
+                "items": items,
+                "total_size": total,
+                "total_size_text": _fmt_bytes(total),
+            })
+            continue
         items = []
         for path in proposal.paths:
             fact = session.fact_for(path)
@@ -216,7 +248,12 @@ class SwipeServer:
         move_bytes = 0
         for proposal in self.session.proposals:
             if proposal.id in approved_ids:
-                approved_paths.extend(proposal.paths)
+                fact0 = self.session.fact_for(proposal.paths[0]) \
+                    if proposal.paths else None
+                if fact0 is not None and fact0.kind == "dir":
+                    approved_paths.extend(proposal.item_ids)
+                else:
+                    approved_paths.extend(proposal.paths)
                 move_bytes += sum(f.size for p in proposal.paths
                                   if (f := self.session.fact_for(p)) is not None)
         reclaim = honest_reclaim_bytes(approved_paths, self.session)

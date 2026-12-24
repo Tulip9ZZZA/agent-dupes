@@ -36,6 +36,10 @@ _BUILD_COMPONENTS = {
 # Build output names that need a project marker nearby to be trusted.
 _MARKER_BUILD_NAMES = {"target", "build", "dist", "out", "bower_components"}
 
+# Folder names proposed as ONE item (P3-16): the whole tree moves and is
+# restored together, so the card shows a total size and a file count.
+FOLDER_COMPONENTS = _BUILD_COMPONENTS
+
 
 class Ctx:
     def __init__(self, session: ScanSession, fact: FileFact) -> None:
@@ -202,8 +206,15 @@ CARD_MIN_BYTES = 1024 * 1024
 
 
 def classify(fact: FileFact, session: ScanSession) -> Optional[dict]:
-    """First matching rule for one fact, or None when unknown."""
-    if fact.kind != "file" or fact.note or fact.sha256 == "":
+    """First matching rule for one fact, or None when unknown.
+
+    Folders classify too: a directory named node_modules matches the
+    build output rule, which is what lets a whole folder be proposed as
+    one item and lets the gate waive the non-file floor for it.
+    """
+    if fact.kind not in ("file", "dir") or fact.note:
+        return None
+    if fact.kind == "file" and fact.sha256 == "":
         return None
     ctx = Ctx(session, fact)
     for entry in RULES:

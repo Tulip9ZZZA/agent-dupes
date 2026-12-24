@@ -257,6 +257,11 @@ def floor_tier(fact: FileFact) -> tuple[str, str]:
     above it, never below it.
     """
     if fact.kind != "file":
+        if fact.kind == "dir":
+            # A folder proposed as one item floors at Inspect as non-file,
+            # and gate_proposal waives that exactly when a folder rule
+            # classifies the directory in code.
+            return INSPECT, FLOOR_REASONS["non-file"]
         reason = FLOOR_REASONS["symlink"] if fact.kind == "symlink" else FLOOR_REASONS["non-file"]
         return INSPECT, reason
     if fact.protected:
@@ -375,11 +380,13 @@ def gate_proposal(proposal: Proposal, session: ScanSession) -> GateVerdict:
     floor_why = ""
     for fact in facts:
         t, why = floor_tier(fact)
-        if t == INSPECT and why == FLOOR_REASONS["unexplained"] \
+        if t == INSPECT and why in (FLOOR_REASONS["unexplained"],
+                                    FLOOR_REASONS["non-file"]) \
                 and _code_proves_regenerable(proposal, fact, session):
             # A proof from code, never from the agent: this exact file is
-            # covered by a matching classification rule or is a scanner
-            # verified duplicate, so the unexplained floor does not apply.
+            # covered by a matching classification rule, is a scanner
+            # verified duplicate, or is a folder a folder rule classifies,
+            # so the unexplained or non-file floor does not apply.
             t = SAFE
             why = ""
         if t == INSPECT:

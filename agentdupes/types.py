@@ -319,6 +319,7 @@ class ApprovedItem:
     keeper_size: int = 0
     keeper_mtime_ns: int = 0
     keeper_sha256: str = ""
+    folder_root: str = ""         # set when the item is part of a folder move
 
     def to_json(self) -> dict:
         return dict(self.__dict__)
@@ -344,6 +345,7 @@ class BatchEntry:
     status: str = "planned"        # planned / moved / failed / skipped
     error: str = ""
     keeper_path: str = ""          # the duplicate copy that must stay
+    folder_root: str = ""          # set when the entry is part of a folder move
 
     def to_json(self) -> dict:
         return dict(self.__dict__)
@@ -360,6 +362,7 @@ class BatchEntry:
             status=str(data.get("status", "planned")),
             error=str(data.get("error", "")),
             keeper_path=str(data.get("keeper_path", "")),
+            folder_root=str(data.get("folder_root", "")),
         )
 
 
