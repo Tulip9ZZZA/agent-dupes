@@ -286,6 +286,15 @@ def cmd_run(args) -> int:
         return 1
     httpd.shutdown()
 
+    if server.last_quarantine is not None:
+        q = server.last_quarantine
+        print(f"quarantined: {q['moved_count']} items ({q['moved_text']})")
+        if q["batch_id"]:
+            print("Quarantine does not free disk space on the same drive yet.")
+            print(f"Restore everything: agentdupes restore {q['batch_id']}")
+            print(f"When you are sure, run yourself: {q['purge_command']}")
+        return 0 if not q["failed"] else 1
+
     approved, refusals = bind_decisions(server.session, server.session.decisions)
     for refusal in refusals:
         print(f"refused: {refusal['proposal_id']}: {refusal['why']}", file=sys.stderr)

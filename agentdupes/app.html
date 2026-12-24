@@ -17,36 +17,47 @@
     --muted: #5B6B63;
     --line: #D8D4CB;
     --chip-safe: var(--blue);
-    --chip-caution: #A9713A;
+    --chip-safe-text: #FFFFFF;
+    --chip-caution: #9E632B;
+    --chip-caution-text: #FFFFFF;
     --chip-inspect: var(--ink);
+    --chip-inspect-text: #FFFFFF;
     --tab: var(--orange);
+    --notice-bg: #EFECE4;
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
       --bg: #0E1B15;
       --card: #1B2C24;
       --text: #F7F5F0;
-      --muted: #9DAA9F;
+      --muted: #A4B2A6;
       --line: #33463C;
-      --chip-inspect: #E8E4DB;
-      --inspect-text: #0E1B15;
       --blue: #7FA3C9;
       --orange: #E0703F;
-      --chip-safe: var(--blue);
-      --chip-caution: #C68750;
+      --chip-safe: #7FA3C9;
+      --chip-safe-text: #0E1B15;
+      --chip-caution: #D49A62;
+      --chip-caution-text: #0E1B15;
+      --chip-inspect: #E8E4DB;
+      --chip-inspect-text: #0E1B15;
+      --notice-bg: #14231C;
     }
   }
   :root[data-theme="dark"] {
     --bg: #0E1B15;
     --card: #1B2C24;
     --text: #F7F5F0;
-    --muted: #9DAA9F;
+    --muted: #A4B2A6;
     --line: #33463C;
-    --inspect-text: #0E1B15;
-    --chip-safe: #7FA3C9;
-    --chip-caution: #C68750;
-    --chip-inspect: #E8E4DB;
+    --blue: #7FA3C9;
     --orange: #E0703F;
+    --chip-safe: #7FA3C9;
+    --chip-safe-text: #0E1B15;
+    --chip-caution: #D49A62;
+    --chip-caution-text: #0E1B15;
+    --chip-inspect: #E8E4DB;
+    --chip-inspect-text: #0E1B15;
+    --notice-bg: #14231C;
   }
   :root[data-theme="light"] {
     --bg: var(--paper);
@@ -54,136 +65,225 @@
     --text: var(--ink);
     --muted: #5B6B63;
     --line: #D8D4CB;
+    --blue: #3D5A80;
+    --orange: #D95B2B;
+    --chip-safe: #3D5A80;
+    --chip-safe-text: #FFFFFF;
+    --chip-caution: #9E632B;
+    --chip-caution-text: #FFFFFF;
+    --chip-inspect: #142821;
+    --chip-inspect-text: #FFFFFF;
+    --notice-bg: #EFECE4;
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text);
-               font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  html, body {
+    margin: 0; padding: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    overflow-x: hidden;
+  }
   body { min-height: 100vh; display: flex; flex-direction: column; }
   header {
     display: flex; align-items: center; gap: 10px;
     padding: 10px 14px; border-bottom: 1px solid var(--line);
   }
   header .mark { width: 26px; height: 30px; flex: none; }
-  header h1 { font-size: 17px; margin: 0; font-weight: 650; letter-spacing: .2px; }
-  header .spacer { flex: 1; }
-  header .total { font-size: 13px; color: var(--muted); text-align: right; }
-  header .total strong { color: var(--text); font-variant-numeric: tabular-nums; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 700; letter-spacing: .1px; }
+  header .spacer { flex: 1; min-width: 8px; }
+  header .total {
+    font-size: 13px; color: var(--muted); text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
   button { font: inherit; cursor: pointer; }
+  button:focus-visible, summary:focus-visible {
+    outline: 2px solid var(--orange); outline-offset: 2px;
+  }
   .ghost {
     background: none; border: 1px solid var(--line); color: var(--text);
-    border-radius: 8px; padding: 6px 10px;
+    border-radius: 8px; padding: 6px 10px; font-size: 13px; min-height: 36px;
   }
   .ghost:disabled { opacity: .4; cursor: default; }
   .ghost:not(:disabled):hover { border-color: var(--text); }
-  main { flex: 1; display: flex; align-items: center; justify-content: center;
-         padding: 14px; position: relative; z-index: 1; }
-  #status {
-    position: absolute; left: -9999px; top: 0;
+  main {
+    flex: 1; display: flex; align-items: center; justify-content: center;
+    padding: 16px 14px; position: relative; z-index: 1;
   }
-  .stage { width: 100%; max-width: 430px; position: relative; }
+  #status { position: absolute; left: -9999px; top: 0; }
+  .stage { width: 100%; max-width: 440px; position: relative; }
   .progress {
-    text-align: center; color: var(--muted); font-size: 13px; margin-bottom: 8px;
-    font-variant-numeric: tabular-nums;
+    display: flex; justify-content: space-between; align-items: center;
+    color: var(--muted); font-size: 13px; margin-bottom: 10px;
+    font-variant-numeric: tabular-nums; gap: 8px;
   }
   .card {
     background: var(--card); border: 1px solid var(--line); border-radius: 16px;
-    padding: 16px; position: absolute; top: 0; left: 0; right: 0;
-    transition: transform .28s ease, opacity .28s ease;
-    will-change: transform;
-    user-select: none;
-    touch-action: pan-y;
+    padding: 18px; position: absolute; top: 28px; left: 0; right: 0;
+    transition: transform .26s ease, opacity .26s ease;
+    will-change: transform; user-select: none; touch-action: pan-y;
   }
-  .card[data-slot="0"] { position: relative; z-index: 2; }
-  .card[data-slot="1"] { z-index: 1; transform: translateY(10px) scale(.97); opacity: .6; }
+  .card[data-slot="0"] { position: relative; top: 0; z-index: 2; }
+  .card[data-slot="1"] { z-index: 1; transform: translateY(10px) scale(.97); opacity: .55; }
   .card[data-slot="hidden"] { display: none; }
   .card.dragging { transition: none; }
+  .tier-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .tier-chip {
-    display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: .4px;
+    display: inline-block; font-size: 11px; font-weight: 750; letter-spacing: .5px;
     padding: 3px 9px; border-radius: 999px; text-transform: uppercase;
   }
-  .tier-words {
-    font-size: 12px; color: var(--muted); margin-left: 8px;
+  .tier-words { font-size: 12px; color: var(--muted); }
+  .tier-chip.safe { background: var(--chip-safe); color: var(--chip-safe-text); }
+  .tier-chip.caution { background: var(--chip-caution); color: var(--chip-caution-text); }
+  .tier-chip.inspect { background: var(--chip-inspect); color: var(--chip-inspect-text); }
+  .card h2 { font-size: 18px; line-height: 1.3; margin: 12px 0 4px; word-break: break-word; }
+  .card .size {
+    color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums;
   }
-  .tier-chip.safe { background: var(--chip-safe); color: #fff; }
-  .tier-chip.caution { background: var(--chip-caution); color: #fff; }
-  .tier-chip.inspect { background: var(--chip-inspect); color: var(--inspect-text, #fff); }
-  :root[data-theme="dark"] .tier-chip.inspect { color: #0E1B15; }
-  .card h2 { font-size: 17px; margin: 10px 0 4px; word-break: break-word; }
-  .card .size { color: var(--muted); font-size: 13px; }
-  .card .reason { margin: 10px 0 0; }
   .ai-note {
     font-size: 12px; color: var(--blue); border-left: 3px solid var(--blue);
-    padding-left: 8px; margin: 8px 0 0;
+    padding-left: 8px; margin: 10px 0 0;
   }
-  .qa { margin: 12px 0 0; border-top: 1px dashed var(--line); padding-top: 10px; }
-  .qa p { margin: 0 0 8px; font-size: 14px; }
-  .qa .q { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .5px; }
-  details { margin-top: 10px; font-size: 13px; }
-  summary { cursor: pointer; color: var(--blue); }
-  details .path { word-break: break-all; color: var(--muted); }
+  .qa {
+    margin: 14px 0 0; border-top: 1px solid var(--line); padding-top: 12px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .qa-item { margin: 0; font-size: 14px; line-height: 1.45; }
+  .qa .q {
+    display: block; color: var(--muted); font-size: 11px; font-weight: 700;
+    text-transform: uppercase; letter-spacing: .5px; margin-bottom: 2px;
+  }
+  details { margin-top: 12px; font-size: 13px; }
+  summary { cursor: pointer; color: var(--blue); font-weight: 500; }
+  details .path {
+    margin-top: 6px; word-break: break-all; color: var(--muted);
+    white-space: pre-wrap; font-size: 12px;
+  }
   details ul { margin: 6px 0 0; padding-left: 18px; color: var(--muted); }
-  .dupes { display: flex; gap: 10px; margin-top: 12px; }
+  .dupes { display: flex; gap: 10px; margin-top: 14px; }
   .dupe {
-    flex: 1; border: 1px solid var(--line); border-radius: 10px; padding: 8px;
+    flex: 1; border: 1px solid var(--line); border-radius: 10px; padding: 12px 10px 10px;
     position: relative; min-width: 0;
   }
-  .dupe .name { font-size: 13px; word-break: break-word; }
-  .dupe .where { font-size: 11px; color: var(--muted); word-break: break-all; }
+  .dupe .name { font-size: 13px; font-weight: 600; word-break: break-word; }
+  .dupe .where { font-size: 11px; color: var(--muted); word-break: break-all; margin-top: 2px; }
   .dupe.keeper { border-color: var(--tab); border-width: 2px; }
   .dupe .tab {
     position: absolute; top: -10px; left: 8px; background: var(--tab); color: #fff;
-    font-size: 10px; font-weight: 800; letter-spacing: .8px; padding: 2px 8px;
+    font-size: 10px; font-weight: 800; letter-spacing: .7px; padding: 2px 7px;
     border-radius: 4px;
   }
-  .dupe .gone { position: absolute; top: -10px; left: 8px; background: var(--line);
-    color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .8px;
-    padding: 2px 8px; border-radius: 4px; }
-  .thumb { width: 100%; border-radius: 8px; margin-top: 8px; display: block;
-           max-height: 150px; object-fit: cover; }
-  .actions { display: flex; gap: 10px; padding: 12px 14px 18px; justify-content: center;
-             position: relative; z-index: 3; }
+  .dupe .gone {
+    position: absolute; top: -10px; left: 8px; background: var(--line);
+    color: var(--text); font-size: 10px; font-weight: 700; letter-spacing: .7px;
+    padding: 2px 7px; border-radius: 4px;
+  }
+  .thumb {
+    width: 100%; border-radius: 8px; margin-top: 8px; display: block;
+    max-height: 150px; object-fit: cover;
+  }
+  .inspect-note {
+    margin: 12px 0 0; font-size: 13px; color: var(--muted);
+    background: var(--notice-bg); padding: 8px 10px; border-radius: 8px;
+  }
+  .actions {
+    display: flex; gap: 10px; padding: 10px 14px 14px; justify-content: center;
+    position: relative; z-index: 3; max-width: 468px; width: 100%; margin: 0 auto;
+  }
   .actions button {
-    border-radius: 12px; padding: 12px 18px; font-weight: 700; min-width: 108px;
+    border-radius: 12px; padding: 12px 16px; font-weight: 700; flex: 1; min-height: 46px;
     background: var(--card); border: 1px solid var(--line); color: var(--text);
   }
+  .actions button:hover { border-color: var(--text); }
   #btn-clean {
     background: var(--orange); border-color: var(--orange); color: #fff;
   }
-  #btn-clean.holding { filter: brightness(.9); }
+  #btn-clean:hover { filter: brightness(.95); border-color: var(--orange); }
+  #btn-clean.holding { filter: brightness(.88); }
   #btn-clean[data-armed="1"] { outline: 3px solid var(--orange); outline-offset: 2px; }
-  .hint { text-align: center; color: var(--muted); font-size: 12px; padding-bottom: 10px;
-          position: relative; z-index: 3; }
+  .hint {
+    text-align: center; color: var(--muted); font-size: 12px; padding: 0 14px 12px;
+    position: relative; z-index: 3;
+  }
   kbd { border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; font-size: 11px; }
-  /* review */
-  .review { width: 100%; max-width: 560px; background: var(--card);
-            border: 1px solid var(--line); border-radius: 16px; padding: 18px; }
-  .review h2 { margin: 0 0 4px; font-size: 19px; }
-  .review .note { color: var(--muted); font-size: 13px; }
-  .review ul { list-style: none; margin: 12px 0; padding: 0; max-height: 40vh; overflow: auto; }
-  .review li { padding: 7px 0; border-bottom: 1px dashed var(--line); font-size: 14px; }
-  .review li .sz { float: right; color: var(--muted); font-variant-numeric: tabular-nums; }
-  .review ul.unseen { max-height: 200px; }
-  .review ul.unseen li { font-size: 12px; color: var(--muted); word-break: break-all; }
-  .review .row { display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
-  #btn-confirm { background: var(--orange); border-color: var(--orange); color: #fff;
-                 border-radius: 12px; padding: 12px 18px; font-weight: 800; flex: 1; }
-  .done { width: 100%; max-width: 430px; text-align: center; background: var(--card);
-          border: 1px solid var(--line); border-radius: 16px; padding: 24px; }
-  .done code { background: var(--bg); border: 1px solid var(--line); padding: 2px 6px;
-               border-radius: 6px; word-break: break-all; display: inline-block; }
+  /* review & finish */
+  .review, .done {
+    width: 100%; max-width: 520px; background: var(--card);
+    border: 1px solid var(--line); border-radius: 16px; padding: 20px;
+  }
+  .review h2, .done h2 { margin: 0 0 6px; font-size: 20px; line-height: 1.25; }
+  .review .note, .done .note { color: var(--muted); font-size: 14px; margin: 0 0 12px; }
+  .summary-line {
+    font-size: 14px; margin: 0 0 12px; font-variant-numeric: tabular-nums;
+  }
+  .notice-box {
+    background: var(--notice-bg); border-left: 3px solid var(--orange);
+    border-radius: 8px; padding: 10px 12px; font-size: 13px; margin: 12px 0;
+    text-align: left;
+  }
+  .review ul {
+    list-style: none; margin: 12px 0; padding: 0; max-height: 36vh; overflow: auto;
+    border-top: 1px solid var(--line);
+  }
+  .review li {
+    display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
+    padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 14px;
+  }
+  .review li .label { min-width: 0; word-break: break-word; }
+  .review li .sz {
+    flex: none; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 13px;
+  }
+  .review ul.unseen { max-height: 180px; border-top: none; }
+  .review ul.unseen li {
+    display: block; font-size: 12px; color: var(--muted); word-break: break-all;
+    border-bottom: 1px dashed var(--line);
+  }
+  .row { display: flex; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
+  .primary-btn {
+    background: var(--orange); border: 1px solid var(--orange); color: #fff;
+    border-radius: 12px; padding: 12px 18px; font-weight: 700; flex: 1; min-height: 46px;
+  }
+  .primary-btn:disabled { opacity: .45; cursor: default; }
+  .secondary-btn {
+    background: var(--card); border: 1px solid var(--ink); color: var(--text);
+    border-radius: 12px; padding: 12px 18px; font-weight: 700; min-height: 46px;
+  }
+  :root[data-theme="dark"] .secondary-btn { border-color: var(--line); }
+  .secondary-btn:disabled { opacity: .45; cursor: default; }
+  .cmd-wrap {
+    margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line);
+    text-align: left;
+  }
+  .cmd-wrap p { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
+  .cmd-row { display: flex; gap: 8px; align-items: stretch; }
+  .cmd-row code {
+    flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line);
+    padding: 9px 10px; border-radius: 8px; word-break: break-all;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+  }
+  .restore-msg {
+    margin-top: 12px; font-size: 13px; color: var(--blue); font-weight: 600;
+  }
+  .err-list {
+    margin: 10px 0 0; padding-left: 18px; font-size: 13px; color: var(--muted);
+    text-align: left;
+  }
   @media (prefers-reduced-motion: reduce) {
     .card { transition: opacity .15s ease; }
   }
-  @media (max-width: 480px) {
-    .actions button { min-width: 0; flex: 1; padding: 12px 8px; }
+  @media (max-width: 420px) {
+    header { padding: 8px 10px; gap: 8px; }
     header .total { display: none; }
+    main { padding: 12px 10px; }
+    .card, .review, .done { padding: 14px; }
+    .dupes { flex-direction: column; }
+    .actions { padding: 8px 10px 12px; gap: 8px; }
+    .actions button { padding: 11px 8px; font-size: 14px; }
+    .hint { display: none; }
   }
 </style>
 </head>
 <body>
 <header>
-  <!-- Cards only at header size: the word agent is unreadable here. -->
   <svg class="mark" viewBox="0 0 96 112" aria-hidden="true" focusable="false">
     <rect x="24" y="10" width="36" height="50" rx="7" fill="#3D5A80"/>
     <rect x="38" y="18" width="36" height="50" rx="7" fill="#142821" stroke="currentColor" stroke-width="4.5"/>
@@ -191,7 +291,7 @@
   </svg>
   <h1>AgentDupes</h1>
   <div class="spacer"></div>
-  <div class="total" id="total" aria-live="polite">approved: 0 items</div>
+  <div class="total" id="total" aria-live="polite">0 approved</div>
   <button class="ghost" id="btn-undo" title="Undo the last swipe (u)">Undo</button>
   <button class="ghost" id="btn-theme" title="Switch light or dark theme">Theme</button>
 </header>
@@ -208,7 +308,7 @@
 </div>
 <div class="hint" id="hint" hidden>
   <kbd>&larr;</kbd> keep &nbsp; <kbd>&uarr;</kbd> later &nbsp; <kbd>&rarr;</kbd> clean &nbsp;
-  or drag the card &nbsp; <kbd>u</kbd> undo &nbsp; <kbd>r</kbd> review
+  or drag &nbsp; <kbd>u</kbd> undo &nbsp; <kbd>r</kbd> review
 </div>
 
 <script>
@@ -216,11 +316,11 @@
 (function () {
   var params = new URLSearchParams(location.search);
   var TOKEN = params.get("t") || "";
-  var state = null;          // server truth
-  var queue = [];            // card ids still to decide, in display order
+  var state = null;
+  var queue = [];
   var current = null;
   var armed = false, armTimer = null, holdTimer = null, held = false;
-  var justHeld = false;   // a long press just approved: swallow its release click
+  var justHeld = false;
   var reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   var stage = document.getElementById("stage");
@@ -235,6 +335,13 @@
   var btnClean = document.getElementById("btn-clean");
   var btnUndo = document.getElementById("btn-undo");
 
+  var GROUP_LABELS = {
+    caches: "App caches",
+    builds: "Project build files",
+    installers: "Downloaded installers",
+    duplicates: "Duplicate files"
+  };
+
   function api(path, body) {
     return fetch(path, {
       method: body ? "POST" : "GET",
@@ -242,6 +349,7 @@
       body: body ? JSON.stringify(body) : undefined
     }).then(function (r) {
       if (r.status === 403) { throw new Error("bad token, reload the page from the printed link"); }
+      if (!r.ok) { throw new Error("request failed (" + r.status + ")"); }
       return r.json();
     });
   }
@@ -249,18 +357,23 @@
   function say(text) { statusEl.textContent = text; }
 
   function fmt(n) {
-    var units = ["B", "KB", "MB", "GB", "TB"], i = 0, x = n;
+    if (!n || n <= 0) return "0 KB";
+    if (n < 1024) return "< 1 KB";
+    var units = ["KB", "MB", "GB", "TB"], i = 0, x = n / 1024;
     while (x >= 1024 && i < units.length - 1) { x /= 1024; i++; }
-    return (i === 0 ? x : x.toFixed(1)) + " " + units[i];
+    return x.toFixed(1) + " " + units[i];
   }
 
   function approvedTotals() {
     var t = state.totals || {};
-    var parts = [];
-    parts.push("approved: " + (t.approved_items || 0) + " items");
-    if (t.move_bytes) parts.push(fmt(t.move_bytes) + " will move");
-    if (t.reclaim_bytes_after_purge) parts.push(fmt(t.reclaim_bytes_after_purge) + " back after purge");
-    totalEl.textContent = parts.join(", ");
+    var count = t.approved_items || 0;
+    if (!count) {
+      totalEl.textContent = "0 approved";
+      return;
+    }
+    var label = count + (count === 1 ? " item" : " items") + " approved (" +
+      (t.move_bytes_text || fmt(t.move_bytes || 0)) + ")";
+    totalEl.textContent = label;
   }
 
   function rebuildQueue() {
@@ -274,20 +387,46 @@
   }
 
   function cardTitle(card) {
+    if (card.title) return card.title;
     if (card.kind === "group") {
-      return card.category + " group, " + card.items.length + " files, " + card.total_size_text;
+      return GROUP_LABELS[card.category] || (card.category + " files");
     }
     if (card.kind === "duplicate") {
       var extras = card.items.filter(function (i) { return !i.keeper; }).length;
-      return "Duplicate: " + extras + " extra " + (extras === 1 ? "copy" : "copies");
+      var base = card.items[0] ? card.items[0].name : "file";
+      return extras === 1 ? ("Extra copy of " + base) : (extras + " extra copies of " + base);
     }
     return card.items[0].name;
   }
 
+  function cardSubtitle(card) {
+    if (card.kind === "group") {
+      return card.items.length + " files, " + card.total_size_text;
+    }
+    if (card.items && card.items[0] && card.items[0].note) {
+      return card.total_size_text + " (" + card.items[0].note + ")";
+    }
+    return card.total_size_text;
+  }
+
   function tierWords(tier) {
-    return { safe: "Safe: regenerates by itself",
-             caution: "Caution: only you know if you still need it",
-             inspect: "Inspect: personal or hard to get back" }[tier] || tier;
+    return {
+      safe: "Rebuilds on its own",
+      caution: "Check if you still need it",
+      inspect: "Personal or hard to replace"
+    }[tier] || tier;
+  }
+
+  function cardDecision(card) {
+    var decided = state.decisions || {};
+    if (card.kind === "group") {
+      var ids = (card.proposal_ids || []).map(function (p) { return p.id; });
+      if (!ids.length) return "";
+      var first = decided[ids[0]];
+      if (!first) return "";
+      return ids.every(function (id) { return decided[id] === first; }) ? first : "";
+    }
+    return decided[card.id] || "";
   }
 
   function buildCard(card, slot) {
@@ -297,15 +436,18 @@
     el.setAttribute("data-id", card.id);
     el.setAttribute("aria-label", "Card for " + cardTitle(card));
 
+    var tierRow = document.createElement("div");
+    tierRow.className = "tier-row";
     var chip = document.createElement("span");
     chip.className = "tier-chip " + card.tier;
     chip.textContent = card.tier;
-    el.appendChild(chip);
+    tierRow.appendChild(chip);
 
     var tierWordsEl = document.createElement("span");
     tierWordsEl.className = "tier-words";
     tierWordsEl.textContent = tierWords(card.tier);
-    el.appendChild(tierWordsEl);
+    tierRow.appendChild(tierWordsEl);
+    el.appendChild(tierRow);
 
     var h = document.createElement("h2");
     h.textContent = cardTitle(card);
@@ -313,24 +455,8 @@
 
     var size = document.createElement("div");
     size.className = "size";
-    size.textContent = card.kind === "group"
-      ? card.total_size_text + " in total"
-      : card.total_size_text;
+    size.textContent = cardSubtitle(card);
     el.appendChild(size);
-
-    var reason = document.createElement("p");
-    reason.className = "reason";
-    reason.textContent = card.reason;
-    el.appendChild(reason);
-
-    if (card.agent_explained) {
-      var ai = document.createElement("p");
-      ai.className = "ai-note";
-      ai.textContent = "AI explanation: an agent that investigated your files " +
-        "wrote the text above and the answers below. The code gate still " +
-        "set the risk level, and it can only raise it, never lower it.";
-      el.appendChild(ai);
-    }
 
     if (card.kind === "duplicate") {
       var row = document.createElement("div");
@@ -361,20 +487,7 @@
         row.appendChild(d);
       });
       el.appendChild(row);
-    } else if (card.kind === "group") {
-      var list = document.createElement("details");
-      var s = document.createElement("summary");
-      s.textContent = "Open the list of " + card.items.length + " files";
-      list.appendChild(s);
-      var ul = document.createElement("ul");
-      card.items.forEach(function (item) {
-        var li = document.createElement("li");
-        li.textContent = item.path + " (" + item.size_text + ")";
-        ul.appendChild(li);
-      });
-      list.appendChild(ul);
-      el.appendChild(list);
-    } else if (card.items[0].is_image) {
+    } else if (card.items[0] && card.items[0].is_image) {
       var img = document.createElement("img");
       img.className = "thumb";
       img.alt = "thumbnail of " + card.items[0].name;
@@ -385,24 +498,49 @@
 
     var qa = document.createElement("div");
     qa.className = "qa";
-    var q1 = document.createElement("p");
-    var s1 = document.createElement("span"); s1.className = "q";
-    s1.textContent = "If this goes, then... ";
-    q1.appendChild(s1);
-    q1.appendChild(document.createTextNode(card.what_breaks || "nothing known"));
-    qa.appendChild(q1);
-    var q2 = document.createElement("p");
-    var s2 = document.createElement("span"); s2.className = "q";
-    s2.textContent = "To get it back... ";
-    q2.appendChild(s2);
-    q2.appendChild(document.createTextNode(card.how_to_restore || "restore from quarantine"));
-    qa.appendChild(q2);
+
+    function addQA(label, answer) {
+      var p = document.createElement("p");
+      p.className = "qa-item";
+      var s = document.createElement("span");
+      s.className = "q";
+      s.textContent = label;
+      p.appendChild(s);
+      p.appendChild(document.createTextNode(answer));
+      qa.appendChild(p);
+    }
+
+    addQA("What it is", card.reason || "File found in the scan.");
+    addQA("What happens if it goes", card.what_breaks || "Nothing known breaks.");
+    addQA("How to get it back", card.how_to_restore || "Restore from quarantine at any time.");
     el.appendChild(qa);
+
+    if (card.agent_explained) {
+      var ai = document.createElement("p");
+      ai.className = "ai-note";
+      ai.textContent = "Summary written by the agent. Risk level was set by code.";
+      el.appendChild(ai);
+    }
+
+    if (card.kind === "group") {
+      var list = document.createElement("details");
+      var s = document.createElement("summary");
+      s.textContent = "Show all " + card.items.length + " files";
+      list.appendChild(s);
+      var ul = document.createElement("ul");
+      card.items.forEach(function (item) {
+        var li = document.createElement("li");
+        li.textContent = item.path + " (" + item.size_text + ")";
+        ul.appendChild(li);
+      });
+      list.appendChild(ul);
+      el.appendChild(list);
+    }
 
     var det = document.createElement("details");
     if (card.tier === "inspect") det.setAttribute("open", "open");
     var ds = document.createElement("summary");
-    ds.textContent = "Path and evidence";
+    ds.textContent = "Location and details";
     det.appendChild(ds);
     var paths = document.createElement("div");
     paths.className = "path";
@@ -421,8 +559,8 @@
 
     if (card.tier === "inspect") {
       var warn = document.createElement("p");
-      warn.className = "size";
-      warn.textContent = "This one needs a deliberate yes. Hold the Clean button.";
+      warn.className = "inspect-note";
+      warn.textContent = "Hold Clean (or press twice) to approve this item.";
       el.appendChild(warn);
     }
     return el;
@@ -431,14 +569,27 @@
   function render() {
     stage.textContent = "";
     if (!current) {
-      if ((state.decisions && Object.keys(state.decisions).length) &&
-          state.cards.length) { showReview(); }
-      else { showReview(); }
+      showReview();
       return;
     }
     stage.hidden = false;
     actions.hidden = false;
     hint.hidden = false;
+
+    var doneCount = state.cards.length - queue.length;
+    var prog = document.createElement("div");
+    prog.className = "progress";
+    var left = document.createElement("span");
+    left.textContent = "Card " + (doneCount + 1) + " of " + state.cards.length;
+    var right = document.createElement("span");
+    var t = state.totals || {};
+    right.textContent = (t.approved_items || 0)
+      ? ((t.move_bytes_text || fmt(t.move_bytes || 0)) + " selected")
+      : "";
+    prog.appendChild(left);
+    prog.appendChild(right);
+    stage.appendChild(prog);
+
     var topCard = buildCard(current, "0");
     attachDrag(topCard);
     stage.appendChild(topCard);
@@ -446,20 +597,15 @@
     if (upcoming && !reducedMotion) {
       stage.appendChild(buildCard(upcoming, "1"));
     }
-    var doneCount = state.cards.length - queue.length;
-    var prog = document.createElement("div");
-    prog.className = "progress";
-    prog.textContent = "card " + (doneCount + 1) + " of " + state.cards.length +
-                       (current.kind === "group" ? ", group card" : "");
-    stage.insertBefore(prog, stage.firstChild);
     resetClean();
     updateButtons();
   }
 
   function updateButtons() {
     var inspect = current && current.tier === "inspect";
-    btnClean.textContent = inspect ? "Hold to approve" : "Clean";
+    btnClean.textContent = inspect ? "Hold to clean" : "Clean";
     btnClean.disabled = false;
+    btnUndo.disabled = !(state && state.decisions_order && state.decisions_order.length);
   }
 
   function resetClean() {
@@ -488,27 +634,20 @@
     if (!current) return;
     var card = current;
     var direction = { approve: "right", keep: "left", later: "up" }[kind];
-    // Decide exactly what the card listed. A group card carries every
-    // proposal id and digest it covers; the server refuses anything else,
-    // so a Safe group card can never approve a hidden Inspect item.
     var ids = card.kind === "group"
       ? card.proposal_ids
       : [{ id: card.id, digest: card.digest }];
     api("/api/decision", { kind: kind, proposal_ids: ids }).then(function (s) {
       state = s;
       approvedTotals();
-      say(cardTitle(card) + ": " + ({ approve: "will be cleaned after you confirm",
-          keep: "kept", later: "decide later" }[kind]));
+      say(cardTitle(card) + ": " + ({ approve: "approved for quarantine",
+          keep: "kept", later: "saved for later" }[kind]));
       animateAway(direction);
       rebuildQueue();
       setTimeout(function () { nextCard(); }, reducedMotion ? 60 : 200);
     }).catch(function (e) { say("error: " + e.message); });
   }
 
-  // The one way anything gets approved. Buttons, the keyboard, drag and
-  // the long press all land here, so no input path can skip the Inspect
-  // gate: an Inspect card needs a 1.2 second hold, or two presses within
-  // 3 seconds. Safe and Caution approve on the first deliberate input.
   function requestApprove(source) {
     if (!current) return false;
     if (current.tier !== "inspect") { decide("approve"); return true; }
@@ -529,13 +668,8 @@
     return false;
   }
 
-  // -- drag to swipe -----------------------------------------------------
-  // Drag the card itself: left keeps, right cleans, up decides later.
-  // The right drag goes through requestApprove like every other input,
-  // so an Inspect card can never be approved by a fling; it springs
-  // back and arms the press-again step instead.
   var drag = null;
-  var DRAG_THRESHOLD = 90;   // px, below this the card springs back
+  var DRAG_THRESHOLD = 90;
 
   function attachDrag(cardEl) {
     cardEl.addEventListener("pointerdown", function (ev) {
@@ -553,11 +687,11 @@
         "px) rotate(" + (dx / 18) + "deg)";
     });
     cardEl.addEventListener("pointerup", endDrag);
-    cardEl.addEventListener("pointercancel", function (ev) {
+    cardEl.addEventListener("pointercancel", function () {
       if (!drag || drag.el !== cardEl) return;
       cardEl.classList.remove("dragging");
       cardEl.style.transform = "";
-      drag = null;   // cancelled gestures decide nothing
+      drag = null;
     });
   }
 
@@ -577,10 +711,10 @@
     } else if (!horizontal && dy < -DRAG_THRESHOLD) {
       decide("later");
     }
-    // Below threshold or a diagonal: nothing decided, card springs back.
   }
 
   function undo() {
+    if (state && state.quarantine) return;
     api("/api/undo", {}).then(function (s) {
       state = s;
       approvedTotals();
@@ -600,51 +734,52 @@
     stage.hidden = true; actions.hidden = true; hint.hidden = true;
     review.hidden = false; done.hidden = true;
     review.textContent = "";
+
     var h = document.createElement("h2");
-    h.textContent = "Review before anything moves";
+    h.textContent = "Review before moving";
     review.appendChild(h);
+
     var note = document.createElement("p");
     note.className = "note";
-    note.textContent = "Nothing has moved yet. You are approving a plan. " +
-      "Quarantine keeps every file recoverable, and purge is a separate step you run yourself.";
+    note.textContent = "Nothing has moved yet. Approved items go to quarantine where you can bring them back at any time.";
     review.appendChild(note);
 
-    var decided = state.decisions || {};
     var approved = [], kept = 0, later = 0;
-    var byId = {};
-    state.cards.forEach(function (c) { byId[c.id] = c; });
-    Object.keys(decided).forEach(function (id) {
-      var kind = decided[id];
-      if (kind === "approve" && byId[id]) approved.push(byId[id]);
-      else if (kind === "keep") kept++;
-      else if (kind === "later") later++;
+    (state.cards || []).forEach(function (card) {
+      var d = cardDecision(card);
+      if (d === "approve") approved.push(card);
+      else if (d === "keep") kept++;
+      else if (d === "later") later++;
     });
 
-    var total = document.createElement("p");
-    total.innerHTML = "";
-    total.textContent = "Approved: " + approved.length + " cards, " +
-      fmt(state.totals.move_bytes || 0) + " will move, " +
-      fmt(state.totals.reclaim_bytes_after_purge || 0) +
-      " returns after purge (quarantine does not free space on the same drive)." +
-      " Kept: " + kept + ", later: " + later + ".";
-    review.appendChild(total);
+    var totals = state.totals || {};
+    var summary = document.createElement("p");
+    summary.className = "summary-line";
+    summary.textContent = "Approved: " + (totals.approved_items || 0) +
+      ((totals.approved_items || 0) === 1 ? " item (" : " items (") +
+      (totals.move_bytes_text || fmt(totals.move_bytes || 0)) + "). Kept: " +
+      kept + ", later: " + later + ".";
+    review.appendChild(summary);
 
-    var ul = document.createElement("ul");
-    approved.forEach(function (card) {
-      var li = document.createElement("li");
-      var label = card.kind === "group"
-        ? card.category + " group (" + card.items.length + " files)"
-        : card.items[0].name;
-      var sz = document.createElement("span");
-      sz.className = "sz";
-      sz.textContent = card.total_size_text;
-      li.appendChild(document.createTextNode(label));
-      li.appendChild(sz);
-      ul.appendChild(li);
-    });
-    review.appendChild(ul);
+    if (approved.length) {
+      var ul = document.createElement("ul");
+      approved.forEach(function (card) {
+        var li = document.createElement("li");
+        var lbl = document.createElement("span");
+        lbl.className = "label";
+        lbl.textContent = card.kind === "group"
+          ? cardTitle(card) + " (" + card.items.length + " files)"
+          : cardTitle(card);
+        var sz = document.createElement("span");
+        sz.className = "sz";
+        sz.textContent = card.total_size_text;
+        li.appendChild(lbl);
+        li.appendChild(sz);
+        ul.appendChild(li);
+      });
+      review.appendChild(ul);
+    }
 
-    // What the investigation never reached, with sizes, as promised.
     var unseen = state.unexamined || [];
     if (unseen.length) {
       var unseenTotal = 0;
@@ -652,15 +787,13 @@
       var unseenBox = document.createElement("details");
       var unseenSummary = document.createElement("summary");
       unseenSummary.textContent = "Not examined: " + unseen.length +
-        " entries, " + fmt(unseenTotal);
+        " entries (" + fmt(unseenTotal) + ")";
       unseenBox.appendChild(unseenSummary);
       var unseenList = document.createElement("ul");
       unseenList.className = "unseen";
       unseen.forEach(function (u) {
         var li = document.createElement("li");
-        li.textContent = u.path
-          ? u.path + " (" + fmt(u.size || 0) + ")"
-          : u.note + " (" + fmt(u.size || 0) + ")";
+        li.textContent = (u.path || u.note) + " (" + fmt(u.size || 0) + ")";
         unseenList.appendChild(li);
       });
       unseenBox.appendChild(unseenList);
@@ -674,50 +807,161 @@
     back.textContent = "Go back";
     back.addEventListener("click", function () { showStage(); rebuildQueue(); nextCard(); });
     row.appendChild(back);
+
     var confirm = document.createElement("button");
     confirm.id = "btn-confirm";
-    confirm.textContent = "Confirm cleanup plan" + (approved.length ? "" : " (nothing approved)");
+    confirm.className = "primary-btn";
+    confirm.textContent = approved.length ? "Move approved to quarantine" : "Nothing approved";
     confirm.disabled = approved.length === 0;
     confirm.addEventListener("click", function () {
-      api("/api/confirm", {}).then(function (s) {
+      confirm.disabled = true;
+      confirm.textContent = "Moving...";
+      api("/api/confirm", {}).then(function () {
+        return api("/api/quarantine", {});
+      }).then(function (s) {
         state = s;
         showDone();
-      }).catch(function (e) { say("error: " + e.message); });
+      }).catch(function (e) {
+        confirm.disabled = false;
+        confirm.textContent = "Move approved to quarantine";
+        say("error: " + e.message);
+      });
     });
     row.appendChild(confirm);
     review.appendChild(row);
+    btnUndo.disabled = !(state && state.decisions_order && state.decisions_order.length);
   }
 
   function showDone() {
     review.hidden = true; stage.hidden = true; actions.hidden = true; hint.hidden = true;
     done.hidden = false;
     done.textContent = "";
+    btnUndo.disabled = true;
+
+    var q = state.quarantine;
+    var r = state.restore;
+
+    if (!q) {
+      var h0 = document.createElement("h2");
+      h0.textContent = "Plan confirmed";
+      done.appendChild(h0);
+      var p0 = document.createElement("p");
+      p0.className = "note";
+      p0.textContent = "Nothing has moved yet. Move approved files to quarantine now or run the command below.";
+      done.appendChild(p0);
+      var runBtn = document.createElement("button");
+      runBtn.className = "primary-btn";
+      runBtn.textContent = "Move approved to quarantine";
+      runBtn.addEventListener("click", function () {
+        runBtn.disabled = true;
+        api("/api/quarantine", {}).then(function (s) {
+          state = s;
+          showDone();
+        }).catch(function (e) { runBtn.disabled = false; say("error: " + e.message); });
+      });
+      done.appendChild(runBtn);
+      return;
+    }
+
+    var restored = r && r.restored_count > 0 && !(r.failed && r.failed.length);
     var h = document.createElement("h2");
-    h.textContent = "Plan confirmed";
+    h.textContent = restored ? "Restored from quarantine" : "Moved to quarantine";
     done.appendChild(h);
-    var p = document.createElement("p");
-    p.textContent = "Your decisions are saved. Nothing has moved yet. " +
-      "The agent or you can now run the one command that quarantines approved files:";
-    done.appendChild(p);
-    var code = document.createElement("code");
-    code.textContent = "agentdupes quarantine " + SESSION;
-    done.appendChild(code);
-    var p2 = document.createElement("p");
-    p2.textContent = "Changed your mind at any point? Every moved file comes back with:";
-    done.appendChild(p2);
-    var code2 = document.createElement("code");
-    code2.textContent = "agentdupes restore <batch id>";
-    done.appendChild(code2);
+
+    var summary = document.createElement("p");
+    summary.className = "summary-line";
+    summary.textContent = q.moved_count + (q.moved_count === 1 ? " item moved (" : " items moved (") +
+      (q.moved_text || fmt(q.moved_bytes || 0)) + ").";
+    done.appendChild(summary);
+
+    var notice = document.createElement("div");
+    notice.className = "notice-box";
+    notice.textContent = restored
+      ? "Every file from this batch is back in its original spot."
+      : "Disk space is not free yet. Quarantined files stay on this drive until you purge them yourself.";
+    done.appendChild(notice);
+
+    if (q.batch_id) {
+      var row = document.createElement("div");
+      row.className = "row";
+      var restoreBtn = document.createElement("button");
+      restoreBtn.id = "btn-restore";
+      restoreBtn.className = "secondary-btn";
+      restoreBtn.textContent = restored ? "Restored" : "Restore everything";
+      restoreBtn.disabled = !!restored;
+      restoreBtn.addEventListener("click", function () {
+        restoreBtn.disabled = true;
+        restoreBtn.textContent = "Restoring...";
+        api("/api/restore", { batch_id: q.batch_id }).then(function (s) {
+          state = s;
+          showDone();
+        }).catch(function (e) {
+          restoreBtn.disabled = false;
+          restoreBtn.textContent = "Restore everything";
+          say("error: " + e.message);
+        });
+      });
+      row.appendChild(restoreBtn);
+      done.appendChild(row);
+    }
+
+    if (r) {
+      var msg = document.createElement("p");
+      msg.className = "restore-msg";
+      msg.textContent = "Restored " + r.restored_count +
+        (r.restored_count === 1 ? " item." : " items.") +
+        (r.conflicts && r.conflicts.length ? " Conflicts (both kept): " + r.conflicts.length + "." : "");
+      done.appendChild(msg);
+    }
+
+    if (q.purge_command && !restored) {
+      var cmdWrap = document.createElement("div");
+      cmdWrap.className = "cmd-wrap";
+      var cp = document.createElement("p");
+      cp.textContent = "When you are sure you will not need these files, run this command yourself to free the space. The agent never runs purge:";
+      cmdWrap.appendChild(cp);
+      var cmdRow = document.createElement("div");
+      cmdRow.className = "cmd-row";
+      var code = document.createElement("code");
+      code.id = "purge-cmd";
+      code.textContent = q.purge_command;
+      cmdRow.appendChild(code);
+      var copyBtn = document.createElement("button");
+      copyBtn.className = "ghost";
+      copyBtn.textContent = "Copy";
+      copyBtn.addEventListener("click", function () {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(q.purge_command).then(function () {
+            copyBtn.textContent = "Copied";
+            setTimeout(function () { copyBtn.textContent = "Copy"; }, 1800);
+          }).catch(function () {});
+        }
+      });
+      cmdRow.appendChild(copyBtn);
+      cmdWrap.appendChild(cmdRow);
+      done.appendChild(cmdWrap);
+    }
+
+    var errs = (q.failed || []).concat(q.refusals || []);
+    if (errs.length) {
+      var ul = document.createElement("ul");
+      ul.className = "err-list";
+      errs.forEach(function (err) {
+        var li = document.createElement("li");
+        li.textContent = (err.path || err.proposal_id || "item") + ": " + (err.why || "skipped");
+        ul.appendChild(li);
+      });
+      done.appendChild(ul);
+    }
   }
 
-  // press and hold for Inspect tier, pointer side
   btnClean.addEventListener("pointerdown", function () {
-    justHeld = false;   // a fresh press always resets the release guard
+    justHeld = false;
     if (!current || current.tier !== "inspect") return;
     btnClean.classList.add("holding");
     holdTimer = setTimeout(function () {
       held = true;
-      justHeld = true;  // the click after release must not reach the next card
+      justHeld = true;
       btnClean.classList.remove("holding");
       requestApprove("hold");
     }, 1200);
@@ -750,6 +994,7 @@
 
   document.addEventListener("keydown", function (ev) {
     if (ev.target && /INPUT|TEXTAREA|SELECT/.test(ev.target.tagName)) return;
+    if (done.hidden === false) return;
     if (review.hidden === false) {
       if (ev.key === "Escape") { showStage(); rebuildQueue(); nextCard(); }
       return;
@@ -761,13 +1006,11 @@
     else if (ev.key === "r" || ev.key === "R") { showReview(); }
   });
 
-  var SESSION = "";
   api("/api/state").then(function (s) {
     state = s;
-    SESSION = s.session_path || "<session file>";
     approvedTotals();
     rebuildQueue();
-    if (s.confirmed_at) { showDone(); }
+    if (s.quarantine || s.confirmed_at) { showDone(); }
     else { nextCard(); }
   }).catch(function (e) {
     document.body.textContent = "";

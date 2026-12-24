@@ -1662,5 +1662,137 @@ class TestReviewFinalPassFolderAllOrNothing(unittest.TestCase):
         for item in approved:
             self.assertTrue(os.path.exists(item.path), item.path)
 
+
+class TestReviewFinalPassUIAndFinish(unittest.TestCase):
+    """UI server endpoints, no raw byte counts, plain labels, finish & restore."""
+
+    def setUp(self) -> None:
+        from http.server import ThreadingHTTPServer
+        from agentdupes.server import Handler, SwipeServer
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+        os.environ["AGENTDUPES_HOME"] = os.path.join(self.root, ".agentdupes")
+        self.config = Config()
+        self.config.ensure_dirs()
+        self.home = os.path.join(self.root, "home")
+        write(self.home, "projects/myapp/package.json", b'{"name":"myapp"}\n')
+        write(self.home, "projects/myapp/node_modules/pkg/index.js", b"code" * 40)
+        write(self.home, "Downloads/setup.exe", b"MZ" + b"x" * 600)
+        old = time.time() - 3 * 86400
+        for rel in ("projects/myapp/node_modules", "projects/myapp/node_modules/pkg"):
+            os.utime(os.path.join(self.home, rel), (old, old))
+        session = Scanner().scan_roots([self.home])
+        build_proposals(session)
+        self.session_path = os.path.join(self.config.session_dir, "ui.json")
+        session.save(self.session_path)
+        self.server = SwipeServer(self.session_path)
+
+        class Bound(ThreadingHTTPServer):
+            daemon_threads = True
+
+        self.httpd = Bound(("127.0.0.1", 0), Handler)
+        Handler.app_server = self.server
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        os.environ.pop("AGENTDUPES_HOME", None)
+        self._tmp.cleanup()
+
+    def _req(self, path: str, body=None, token=None):
+        import json as jsonlib
+        import urllib.error
+        import urllib.request
+
+        tok = self.server.token if token is None else token
+        url = f"http://127.0.0.1:{self.port}{path}"
+        headers = {"X-AgentDupes-Token": tok}
+        data = None
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+            data = jsonlib.dumps(body).encode("utf-8")
+        req = urllib.request.Request(url, data=data, headers=headers,
+                                     method="POST" if body is not None else "GET")
+        try:
+            with urllib.request.urlopen(req) as resp:
+                return resp.status, jsonlib.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as err:
+            return err.code, {}
+
+    def test_no_raw_byte_counts_in_cards_or_totals(self) -> None:
+        import re
+
+        status, state = self._req("/api/state")
+        self.assertEqual(status, 200)
+        raw_re = re.compile(r"\b\d+\s+(?:B|bytes)\b")
+        for card in state["cards"]:
+            for field in ("total_size_text", "reason"):
+                self.assertIsNone(raw_re.search(card[field]), f"raw bytes in {field}: {card[field]}")
+            for ev in card.get("evidence", []):
+                self.assertIsNone(raw_re.search(ev), f"raw bytes in evidence: {ev}")
+            for item in card["items"]:
+                self.assertIsNone(raw_re.search(item["size_text"]),
+                                  f"raw bytes in size_text: {item['size_text']}")
+        self.assertIsNone(raw_re.search(state["totals"]["move_bytes_text"]))
+        self.assertIsNone(raw_re.search(state["totals"]["reclaim_text"]))
+
+    def test_folder_approval_counts_in_move_bytes(self) -> None:
+        _, state = self._req("/api/state")
+        folder_card = next(c for c in state["cards"] if c["items"][0]["name"] == "node_modules")
+        status, state = self._req("/api/decision", {
+            "kind": "approve",
+            "proposal_ids": [{"id": folder_card["id"], "digest": folder_card["digest"]}],
+        })
+        self.assertEqual(status, 200)
+        self.assertGreater(state["totals"]["move_bytes"], 0,
+                           "approved folder size must be included in move_bytes")
+
+    def test_finish_quarantine_and_restore_via_api(self) -> None:
+        _, state = self._req("/api/state")
+        installer = next(c for c in state["cards"] if c["category"] == "installer")
+        target = installer["items"][0]["path"]
+        self._req("/api/decision", {
+            "kind": "approve",
+            "proposal_ids": [{"id": installer["id"], "digest": installer["digest"]}],
+        })
+        # Quarantine before confirm must be refused.
+        st_unconfirmed, _ = self._req("/api/quarantine", {})
+        self.assertEqual(st_unconfirmed, 400)
+
+        self._req("/api/confirm", {})
+        st_q, body_q = self._req("/api/quarantine", {})
+        self.assertEqual(st_q, 200)
+        q = body_q.get("quarantine")
+        self.assertIsNotNone(q)
+        self.assertEqual(q["moved_count"], 1)
+        self.assertTrue(q["batch_id"])
+        self.assertEqual(q["purge_command"], f"agentdupes purge {q['batch_id']}")
+        self.assertFalse(os.path.exists(target))
+
+        # Restore with wrong token must be rejected.
+        st_bad, _ = self._req("/api/restore", {"batch_id": q["batch_id"]}, token="wrong")
+        self.assertEqual(st_bad, 403)
+        self.assertFalse(os.path.exists(target))
+
+        # Restore with valid session token restores the file safely.
+        st_r, body_r = self._req("/api/restore", {"batch_id": q["batch_id"]})
+        self.assertEqual(st_r, 200)
+        r = body_r.get("restore")
+        self.assertIsNotNone(r)
+        self.assertEqual(r["restored_count"], 1)
+        self.assertTrue(os.path.exists(target))
+
+    def test_app_html_has_plain_copy_and_no_raw_bytes_unit(self) -> None:
+        from agentdupes.server import APP_HTML
+
+        self.assertNotIn('["B", "KB"', APP_HTML)
+        self.assertNotIn(' + " group, "', APP_HTML)
+        self.assertIn("/api/quarantine", APP_HTML)
+        self.assertIn("/api/restore", APP_HTML)
+
 if __name__ == "__main__":
     unittest.main()

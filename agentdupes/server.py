@@ -15,30 +15,31 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
-import socket
 import sys
 import threading
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+from .config import Config
+from .executor import quarantine_approved, restore_batch
+from .policy import honest_reclaim_bytes
+from .propose import bind_decisions, build_proposals
 from .types import (
     APPROVE,
-    KEEP,
-    LATER,
     DECISION_KINDS,
     Decision,
     Proposal,
     ScanSession,
     write_json_atomic,
 )
-from .policy import honest_reclaim_bytes
-from .propose import build_proposals
 
 _THUMB_EXTS = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp"}
 _THUMB_MAX_BYTES = 8 * 1024 * 1024
+_RAW_BYTES_RE = re.compile(r"\b(\d+)\s+(?:bytes|B)\b")
 
 
 def _now_iso() -> str:
@@ -46,19 +47,47 @@ def _now_iso() -> str:
 
 
 def _fmt_bytes(n: int) -> str:
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if abs(n) < 1024 or unit == "TB":
-            return f"{n:.1f} {unit}" if unit != "B" else f"{n} {unit}"
-        n /= 1024.0
-    return f"{n:.1f} TB"
+    """Format byte counts using KB, MB, GB, or TB (never raw bytes)."""
+    val = abs(int(n))
+    if val == 0:
+        return "0 KB"
+    if val < 1024:
+        return "< 1 KB"
+    size = float(val) / 1024.0
+    for unit in ("KB", "MB", "GB", "TB"):
+        if size < 1024.0 or unit == "TB":
+            return f"{size:.1f} {unit}"
+        size /= 1024.0
+    return f"{size:.1f} TB"
 
+
+def _humanize_bytes_text(text: str) -> str:
+    if not text:
+        return text
+    return _RAW_BYTES_RE.sub(lambda m: _fmt_bytes(int(m.group(1))), text)
+
+
+GROUP_TITLES = {
+    "caches": "App caches",
+    "builds": "Project build files",
+    "installers": "Downloaded installers",
+    "duplicates": "Duplicate files",
+}
 
 GROUP_REASONS = {
-    "caches": "caches and package stores: apps and package managers rebuild these by themselves",
-    "builds": "build output and environments: the next build or install recreates them",
-    "installers": "installers and disk images in Downloads",
-    "duplicates": "exact duplicate copies of files you keep",
+    "caches": "Temporary files that apps and package managers rebuild on their own.",
+    "builds": "Generated build output and dependencies recreated on the next build.",
+    "installers": "Setup programs and disk images left in Downloads after installing apps.",
+    "duplicates": "Exact copies of files you already keep in another folder.",
 }
+
+
+def _folder_display_name(path: str) -> str:
+    base = os.path.basename(path)
+    parent = os.path.basename(os.path.dirname(path))
+    if parent:
+        return f"{parent}/{base}"
+    return base
 
 
 def build_cards(session: ScanSession) -> list[dict]:
@@ -92,12 +121,13 @@ def build_cards(session: ScanSession) -> list[dict]:
                 "id": proposal.id,
                 "digest": proposal.digest,
                 "kind": "single",
+                "title": _folder_display_name(first_fact.path),
                 "tier": proposal.tier,
                 "category": proposal.category,
-                "reason": proposal.reason,
-                "what_breaks": proposal.what_breaks,
-                "how_to_restore": proposal.how_to_restore,
-                "evidence": proposal.evidence,
+                "reason": _humanize_bytes_text(proposal.reason),
+                "what_breaks": _humanize_bytes_text(proposal.what_breaks),
+                "how_to_restore": _humanize_bytes_text(proposal.how_to_restore),
+                "evidence": [_humanize_bytes_text(e) for e in proposal.evidence],
                 "agent_explained": proposal.agent_explained,
                 "items": items,
                 "total_size": total,
@@ -137,24 +167,30 @@ def build_cards(session: ScanSession) -> list[dict]:
                         "keeper": True,
                         "note": keeper_fact.note,
                     })
-            # Items built above default to keeper False; the keeper panel
-            # inserted first carries the orange tab.
+            extras = sum(1 for i in items if not i["keeper"])
+            first_name = items[0]["name"]
+            dup_title = (
+                f"Extra copy of {first_name}"
+                if extras == 1
+                else f"{extras} extra copies of {first_name}"
+            )
+            dup_size = sum(i["size"] for i in items if not i["keeper"])
             cards.append({
                 "id": proposal.id,
                 "digest": proposal.digest,
                 "kind": "duplicate",
+                "title": dup_title,
                 "tier": proposal.tier,
                 "category": proposal.category,
-                "reason": proposal.reason,
-                "what_breaks": proposal.what_breaks,
-                "how_to_restore": proposal.how_to_restore,
-                "evidence": proposal.evidence,
+                "reason": _humanize_bytes_text(proposal.reason),
+                "what_breaks": _humanize_bytes_text(proposal.what_breaks),
+                "how_to_restore": _humanize_bytes_text(proposal.how_to_restore),
+                "evidence": [_humanize_bytes_text(e) for e in proposal.evidence],
                 "agent_explained": proposal.agent_explained,
                 "items": items,
                 "keeper": keeper_path,
-                "total_size": sum(i["size"] for i in items if not i["keeper"]),
-                "total_size_text": _fmt_bytes(
-                    sum(i["size"] for i in items if not i["keeper"])),
+                "total_size": dup_size,
+                "total_size_text": _fmt_bytes(dup_size),
             })
             continue
 
@@ -164,11 +200,12 @@ def build_cards(session: ScanSession) -> list[dict]:
                 "id": f"group-{key}",
                 "digest": "",
                 "kind": "group",
+                "title": GROUP_TITLES.get(key, f"{key.capitalize()} files"),
                 "tier": proposal.tier,
                 "category": key,
-                "reason": GROUP_REASONS.get(key, proposal.reason),
-                "what_breaks": proposal.what_breaks,
-                "how_to_restore": proposal.how_to_restore,
+                "reason": GROUP_REASONS.get(key, _humanize_bytes_text(proposal.reason)),
+                "what_breaks": _humanize_bytes_text(proposal.what_breaks),
+                "how_to_restore": _humanize_bytes_text(proposal.how_to_restore),
                 "evidence": [],
                 "items": [],
                 "proposal_ids": [],
@@ -176,7 +213,9 @@ def build_cards(session: ScanSession) -> list[dict]:
                 "total_size_text": "",
             })
             entry["items"].extend(items)
-            entry["evidence"].extend(proposal.evidence[:2])
+            entry["evidence"].extend(
+                _humanize_bytes_text(e) for e in proposal.evidence[:2]
+            )
             entry["proposal_ids"].append({
                 "id": proposal.id,
                 "digest": proposal.digest,
@@ -185,20 +224,22 @@ def build_cards(session: ScanSession) -> list[dict]:
             entry["total_size_text"] = _fmt_bytes(entry["total_size"])
             continue
 
+        total_sz = sum(i["size"] for i in items)
         cards.append({
             "id": proposal.id,
             "digest": proposal.digest,
             "kind": "single",
+            "title": items[0]["name"],
             "tier": proposal.tier,
             "category": proposal.category,
-            "reason": proposal.reason,
-            "what_breaks": proposal.what_breaks,
-            "how_to_restore": proposal.how_to_restore,
-            "evidence": proposal.evidence,
+            "reason": _humanize_bytes_text(proposal.reason),
+            "what_breaks": _humanize_bytes_text(proposal.what_breaks),
+            "how_to_restore": _humanize_bytes_text(proposal.how_to_restore),
+            "evidence": [_humanize_bytes_text(e) for e in proposal.evidence],
             "agent_explained": proposal.agent_explained,
             "items": items,
-            "total_size": sum(i["size"] for i in items),
-            "total_size_text": _fmt_bytes(sum(i["size"] for i in items)),
+            "total_size": total_sz,
+            "total_size_text": _fmt_bytes(total_sz),
         })
 
     cards.extend(groups.values())
@@ -233,6 +274,9 @@ class SwipeServer:
             build_proposals(self.session)
         self.token = secrets.token_urlsafe(24)
         self.lock = threading.Lock()
+        self.last_batch_id: str = ""
+        self.last_quarantine: dict | None = None
+        self.last_restore: dict | None = None
 
     # -- helpers -------------------------------------------------------
 
@@ -251,11 +295,14 @@ class SwipeServer:
                 fact0 = self.session.fact_for(proposal.paths[0]) \
                     if proposal.paths else None
                 if fact0 is not None and fact0.kind == "dir":
-                    approved_paths.extend(proposal.item_ids)
+                    paths = list(proposal.item_ids)
                 else:
-                    approved_paths.extend(proposal.paths)
-                move_bytes += sum(f.size for p in proposal.paths
-                                  if (f := self.session.fact_for(p)) is not None)
+                    paths = list(proposal.paths)
+                approved_paths.extend(paths)
+                move_bytes += sum(
+                    f.size for p in paths
+                    if (f := self.session.fact_for(p)) is not None
+                )
         reclaim = honest_reclaim_bytes(approved_paths, self.session)
         return {
             "approved_proposals": len(approved_ids),
@@ -284,6 +331,8 @@ class SwipeServer:
             "decided_cards": decided_cards,
             "totals": self.totals(),
             "confirmed_at": self.session.confirmed_at,
+            "quarantine": self.last_quarantine,
+            "restore": self.last_restore,
             "roots": self.session.roots,
             "unexamined": self.session.unexamined,
             "session_path": self.session_path,
@@ -341,6 +390,13 @@ class SwipeServer:
                     self.persist()
             return handler.send_json(self.state_payload())
 
+        if handler.command == "POST" and path == "/api/quarantine":
+            return self._api_quarantine(handler)
+
+        if handler.command == "POST" and path == "/api/restore":
+            body = handler.read_json_body()
+            return self._api_restore(handler, body)
+
         if handler.command == "GET" and path == "/api/thumb":
             return self._api_thumb(handler, query)
 
@@ -392,6 +448,59 @@ class SwipeServer:
                 self.session.confirmed_at = ""
             self.persist()
 
+        return handler.send_json(self.state_payload())
+
+    def _api_quarantine(self, handler: "Handler") -> None:
+        with self.lock:
+            if not self.session.confirmed_at:
+                return handler.send_error(400, "confirm the review first")
+            if self.last_quarantine is not None:
+                return handler.send_json(self.state_payload())
+            approved, refusals = bind_decisions(self.session, self.session.decisions)
+            config = Config()
+            if approved:
+                report = quarantine_approved(config, approved)
+                batch_id = report.batch.batch_id if report.batch else ""
+                moved_bytes = (
+                    sum(e.size for e in report.batch.entries if e.status == "moved")
+                    if report.batch else 0
+                )
+                self.last_batch_id = batch_id
+                self.last_quarantine = {
+                    "batch_id": batch_id,
+                    "moved_count": len(report.moved),
+                    "moved_bytes": moved_bytes,
+                    "moved_text": _fmt_bytes(moved_bytes),
+                    "failed": report.failed,
+                    "refusals": refusals,
+                    "purge_command": f"agentdupes purge {batch_id}" if batch_id else "",
+                }
+            else:
+                self.last_quarantine = {
+                    "batch_id": "",
+                    "moved_count": 0,
+                    "moved_bytes": 0,
+                    "moved_text": _fmt_bytes(0),
+                    "failed": [],
+                    "refusals": refusals,
+                    "purge_command": "",
+                }
+        return handler.send_json(self.state_payload())
+
+    def _api_restore(self, handler: "Handler", body: dict) -> None:
+        with self.lock:
+            batch_id = str(body.get("batch_id") or self.last_batch_id)
+            if not batch_id or batch_id != self.last_batch_id:
+                return handler.send_error(400, "unknown batch for this session")
+            config = Config()
+            report = restore_batch(config, batch_id)
+            self.last_restore = {
+                "batch_id": batch_id,
+                "restored_count": len(report.restored),
+                "conflicts": report.conflicts,
+                "failed": report.failed,
+                "reconciled": report.reconciled,
+            }
         return handler.send_json(self.state_payload())
 
     def _api_thumb(self, handler: "Handler", query) -> None:
@@ -473,7 +582,7 @@ def serve_session(session_path: str, port: int = 0, open_message: bool = True) -
         print("AgentDupes swipe app: open this address in your browser")
         print(url)
         print("This server listens on 127.0.0.1 only and stops when you close it.")
-        print("Nothing moves from the app alone. Confirm, then run agentdupes quarantine.")
+        print("Confirm on the review screen to move approved files to quarantine.")
         sys.stdout.flush()
     try:
         httpd.serve_forever()
