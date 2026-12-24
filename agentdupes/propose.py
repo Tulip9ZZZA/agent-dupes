@@ -493,9 +493,20 @@ def bind_decisions(
         if first_fact is not None and first_fact.kind == "dir" and proposal.item_ids:
             move_paths = list(proposal.item_ids)
             folder_root = proposal.paths[0]
+            prefix = folder_root.rstrip(os.sep) + os.sep
+            folder_entries = [
+                {
+                    "rel": os.path.relpath(fp, folder_root),
+                    "kind": ff.kind,
+                    "target": ff.link_target if ff.kind == "symlink" else "",
+                }
+                for fp, ff in session.facts.items()
+                if fp.startswith(prefix) and ff.kind in ("dir", "symlink")
+            ]
         else:
             move_paths = list(proposal.paths)
             folder_root = ""
+            folder_entries = []
 
         for path in move_paths:
             fact = session.fact_for(path)
@@ -550,6 +561,7 @@ def bind_decisions(
                 keeper_mtime_ns=keeper_mtime,
                 keeper_sha256=keeper_sha,
                 folder_root=folder_root,
+                folder_entries=folder_entries,
             ))
 
     return approved, refusals

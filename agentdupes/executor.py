@@ -20,6 +20,7 @@ kept in this repository's LICENSE:
 
 from __future__ import annotations
 
+import errno
 import os
 
 from .hash import compute_sha256, verify_unchanged
@@ -86,6 +87,105 @@ def _keeper_intact(item: ApprovedItem) -> tuple[bool, str]:
 _current_batch_items: list[ApprovedItem] = []
 
 
+
+def _verify_folder_tree(root: str, items: list[ApprovedItem]) -> tuple[bool, str]:
+    """Verify a folder's full contents against the scan before atomic rename.
+
+    Walks with follow_symlinks=False (never follows symlinks). Blocks on any
+    protected path, new entry, removed entry, changed file, changed symlink
+    target, or special file.
+    """
+    if os.path.islink(root) or not os.path.isdir(root):
+        return False, "folder is missing or no longer a real directory"
+    reason = protected_reason(root)
+    if reason:
+        return False, f"protected at execution time ({reason})"
+
+    expected_files = {item.path: item for item in items}
+    expected_entries: list[dict] = []
+    for item in items:
+        if getattr(item, "folder_entries", None):
+            expected_entries = list(item.folder_entries)
+            break
+    check_non_files = bool(expected_entries)
+    expected_dirs = {e["rel"] for e in expected_entries if e.get("kind") == "dir"}
+    expected_links = {
+        e["rel"]: e.get("target", "")
+        for e in expected_entries if e.get("kind") == "symlink"
+    }
+
+    seen_files: set[str] = set()
+    seen_dirs: set[str] = set()
+    seen_links: set[str] = set()
+
+    stack = [root]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                entries = list(it)
+        except OSError as exc:
+            return False, f"could not read folder during verification: {exc}"
+        for entry in entries:
+            path = entry.path
+            rel = os.path.relpath(path, root)
+            p_reason = protected_reason(path)
+            if p_reason:
+                return False, f"protected entry inside folder ({p_reason}): {rel}"
+            if entry.is_symlink():
+                try:
+                    target = os.readlink(path)
+                except OSError as exc:
+                    return False, f"unreadable symlink inside folder: {exc}"
+                if check_non_files:
+                    if rel not in expected_links:
+                        return False, f"new symlink appeared after scan: {rel}"
+                    if expected_links[rel] != target:
+                        return False, f"symlink target changed after scan: {rel}"
+                seen_links.add(rel)
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                if check_non_files and rel not in expected_dirs:
+                    return False, f"new subfolder appeared after scan: {rel}"
+                seen_dirs.add(rel)
+                stack.append(path)
+                continue
+            if entry.is_file(follow_symlinks=False):
+                item = expected_files.get(path)
+                if item is None:
+                    return False, f"new file appeared inside folder after scan: {rel}"
+                if not verify_unchanged(path, item.size, item.mtime_ns, item.sha256):
+                    return False, ("another file in this folder changed after "
+                                   "the scan, moving none of it")
+                seen_files.add(path)
+                continue
+            return False, f"special file inside folder, refusing move: {rel}"
+
+    if seen_files != set(expected_files):
+        return False, "a file was removed from this folder after the scan, moving none of it"
+    if check_non_files and seen_dirs != expected_dirs:
+        return False, "a subfolder was removed from this folder after the scan, moving none of it"
+    if check_non_files and seen_links != set(expected_links):
+        return False, "a symlink was removed from this folder after the scan, moving none of it"
+    return True, ""
+
+
+def _remove_tree_no_follow(top: str) -> None:
+    """Remove a quarantined directory tree without ever following symlinks."""
+    if os.path.islink(top):
+        os.unlink(top)
+        return
+    if not os.path.isdir(top):
+        return
+    with os.scandir(top) as it:
+        for entry in it:
+            if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                os.unlink(entry.path)
+            else:
+                _remove_tree_no_follow(entry.path)
+    os.rmdir(top)
+
+
 def _prune_empty_dirs(top: str) -> None:
     """Remove a directory tree bottom up, but only what is actually empty."""
     if not os.path.isdir(top) or os.path.islink(top):
@@ -123,30 +223,58 @@ def quarantine_approved(config, approved: list[ApprovedItem],
     _current_batch_items.extend(approved)
     items_by_path = {item.path: item for item in approved}
 
-    # All or nothing per folder: verify every file of a folder first.
-    folder_roots: dict[str, list[ApprovedItem]] = {}
+    # Group folder entries so each folder moves with one atomic rename after
+    # full tree verification (preserving symlinks, empty dirs and permissions).
+    folder_items: dict[str, list[ApprovedItem]] = {}
+    folder_entries_map: dict[str, list[BatchEntry]] = {}
     for item in approved:
         if item.folder_root:
-            folder_roots.setdefault(item.folder_root, []).append(item)
-    blocked_folders: set[str] = set()
-    for root, items in folder_roots.items():
-        for item in items:
-            if not verify_unchanged(item.path, item.size, item.mtime_ns,
-                                    item.sha256):
-                blocked_folders.add(root)
-                break
+            folder_items.setdefault(item.folder_root, []).append(item)
+    for entry in batch.entries:
+        if entry.folder_root:
+            folder_entries_map.setdefault(entry.folder_root, []).append(entry)
 
+    handled_folders: set[str] = set()
     try:
         for entry in batch.entries:
-            item = items_by_path.get(entry.original_path)
-            if item is not None and item.folder_root and item.folder_root in blocked_folders:
-                entry.status = "failed"
-                entry.error = ("another file in this folder changed after "
-                               "the scan, moving none of it")
-                report.failed.append({"path": entry.original_path,
-                                      "why": entry.error})
+            if entry.folder_root:
+                froot = entry.folder_root
+                if froot in handled_folders:
+                    continue
+                handled_folders.add(froot)
+                f_entries = folder_entries_map[froot]
+                f_items = folder_items.get(froot, [])
+                ok, why = _verify_folder_tree(froot, f_items)
+                dst_root = f_entries[0].folder_quarantine_root
+                if ok and (os.path.exists(dst_root) or os.path.islink(dst_root)):
+                    ok, why = False, "quarantine destination already exists"
+                if ok:
+                    try:
+                        os.makedirs(os.path.dirname(dst_root), exist_ok=True)
+                        os.rename(froot, dst_root)
+                        _fsync_dir(os.path.dirname(dst_root))
+                        _fsync_dir(os.path.dirname(froot))
+                    except OSError as exc:
+                        if exc.errno == errno.EXDEV:
+                            ok = False
+                            why = ("folder is on a different filesystem from "
+                                   "quarantine, refusing cross-filesystem move")
+                        else:
+                            ok = False
+                            why = f"atomic folder move failed: {exc}"
+                for fe in f_entries:
+                    if ok:
+                        fe.status = "moved"
+                        fe.error = ""
+                        report.moved.append(fe.original_path)
+                    else:
+                        fe.status = "failed"
+                        fe.error = why
+                        report.failed.append({"path": fe.original_path, "why": why})
                 save_batch(config, batch)
                 continue
+
+            item = items_by_path.get(entry.original_path)
             if item is not None and item.keeper_path:
                 ok, why = _keeper_intact(item)
                 if not ok:
@@ -166,11 +294,6 @@ def quarantine_approved(config, approved: list[ApprovedItem],
             # Durable update after every single move, so a kill mid-batch
             # still leaves a manifest that describes reality exactly.
             save_batch(config, batch)
-
-        # The moved folder trees are gone, not sitting there empty.
-        for root in folder_roots:
-            if root not in blocked_folders:
-                _prune_empty_dirs(root)
     finally:
         _current_batch_items.clear()
 
@@ -399,17 +522,64 @@ def restore_batch(config, batch_id: str, report: ExecutorReport | None = None) -
 
     _reconcile_planned(batch, report)
 
-    # The folder itself comes back, even if some files inside conflict.
-    folder_roots = {e.folder_root for e in batch.entries
-                    if e.folder_root and e.status != "planned"}
-    for root in folder_roots:
+    # Whole-directory atomic restore for folders moved with os.rename.
+    atomic_folders: dict[str, list[BatchEntry]] = {}
+    for entry in batch.entries:
+        if entry.folder_root and entry.folder_quarantine_root and entry.status == "moved":
+            atomic_folders.setdefault(entry.folder_root, []).append(entry)
+
+    handled_atomic: set[int] = set()
+    for froot, f_entries in atomic_folders.items():
+        fqroot = f_entries[0].folder_quarantine_root
+        if os.path.lexists(froot):
+            for fe in f_entries:
+                report.conflicts.append(fe.original_path)
+                handled_atomic.add(id(fe))
+            continue
+        if os.path.islink(fqroot) or not os.path.isdir(fqroot):
+            for fe in f_entries:
+                report.failed.append({"path": fe.original_path,
+                                      "why": "quarantined folder is missing"})
+                handled_atomic.add(id(fe))
+            continue
+        bad = False
+        for fe in f_entries:
+            if not _digest_matches(fe.quarantine_path, fe):
+                report.failed.append({"path": fe.original_path,
+                                      "why": "quarantined copy failed digest check"})
+                bad = True
+        if bad:
+            for fe in f_entries:
+                handled_atomic.add(id(fe))
+            continue
+        try:
+            os.makedirs(os.path.dirname(froot), exist_ok=True)
+            os.rename(fqroot, froot)
+            _fsync_dir(os.path.dirname(froot))
+            _fsync_dir(os.path.dirname(fqroot))
+            for fe in f_entries:
+                fe.status = "restored"
+                report.restored.append(fe.original_path)
+                handled_atomic.add(id(fe))
+        except OSError as exc:
+            for fe in f_entries:
+                report.failed.append({"path": fe.original_path,
+                                      "why": f"folder restore failed: {exc}"})
+                handled_atomic.add(id(fe))
+
+    # Legacy per-file folder entries (no folder_quarantine_root) still recreate
+    # their folder root before restoring individual files.
+    legacy_folder_roots = {e.folder_root for e in batch.entries
+                           if e.folder_root and not e.folder_quarantine_root
+                           and e.status != "planned"}
+    for root in legacy_folder_roots:
         try:
             os.makedirs(root, exist_ok=True)
         except OSError:
             pass
 
     for entry in batch.entries:
-        if entry.status != "moved":
+        if entry.status != "moved" or id(entry) in handled_atomic:
             continue
         src = entry.quarantine_path
         dst = entry.original_path
@@ -495,7 +665,27 @@ def purge_batch(config, batch_id: str, confirm_input) -> dict:
     deleted = 0
     failed = 0
     root_real = os.path.realpath(config.quarantine_root)
-    for qp in moved_paths:
+    purged_fqroots: set[str] = set()
+    for entry in batch.entries:
+        if entry.status != "moved":
+            continue
+        if entry.folder_quarantine_root:
+            fqroot = entry.folder_quarantine_root
+            if fqroot in purged_fqroots:
+                deleted += 1
+                continue
+            inside = os.path.realpath(fqroot).startswith(root_real + os.sep)
+            if not inside or os.path.islink(fqroot) or not os.path.isdir(fqroot):
+                failed += 1
+                continue
+            try:
+                _remove_tree_no_follow(fqroot)
+                purged_fqroots.add(fqroot)
+                deleted += 1
+            except OSError:
+                failed += 1
+            continue
+        qp = entry.quarantine_path
         # Component check: only files inside the quarantine tree of this
         # config may ever be purged.
         inside = os.path.realpath(qp).startswith(root_real + os.sep)

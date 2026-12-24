@@ -49,24 +49,35 @@ def list_batches(config) -> list[str]:
 
 def fresh_batch(config, approved) -> Batch:
     """Create a planned batch from approved items, durably on disk."""
+    folder_dsts: dict[str, str] = {}
+    entries: list[BatchEntry] = []
+    for item in approved:
+        froot = getattr(item, "folder_root", "")
+        if froot:
+            if froot not in folder_dsts:
+                folder_dsts[froot] = quarantine_destination(config, froot)
+            fqroot = folder_dsts[froot]
+            qpath = os.path.join(fqroot, os.path.relpath(item.path, froot))
+        else:
+            fqroot = ""
+            qpath = quarantine_destination(config, item.path)
+        entries.append(BatchEntry(
+            proposal_id=item.proposal_id,
+            original_path=item.path,
+            quarantine_path=qpath,
+            size=item.size,
+            mtime_ns=item.mtime_ns,
+            sha256=item.sha256,
+            status="planned",
+            keeper_path=getattr(item, "keeper_path", ""),
+            folder_root=froot,
+            folder_quarantine_root=fqroot,
+        ))
     batch = Batch(
         batch_id=new_batch_id(),
         created_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         quarantine_root=config.quarantine_root,
-        entries=[
-            BatchEntry(
-                proposal_id=item.proposal_id,
-                original_path=item.path,
-                quarantine_path=quarantine_destination(config, item.path),
-                size=item.size,
-                mtime_ns=item.mtime_ns,
-                sha256=item.sha256,
-                status="planned",
-                keeper_path=getattr(item, "keeper_path", ""),
-                folder_root=getattr(item, "folder_root", ""),
-            )
-            for item in approved
-        ],
+        entries=entries,
     )
     save_batch(config, batch)
     return batch

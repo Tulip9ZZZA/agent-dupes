@@ -1408,5 +1408,128 @@ class TestReviewFinalPassFolderSafety(unittest.TestCase):
         # (rejected by gate as protected, never proposed Safe).
         self.assertIsNone(proposal)
 
+
+class TestReviewFinalPassExactFolderMove(unittest.TestCase):
+    """Whole-directory atomic move and exact restore for build folders."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+        os.environ["AGENTDUPES_HOME"] = os.path.join(self.root, ".agentdupes")
+        self.config = Config()
+        self.config.ensure_dirs()
+        self.home = os.path.join(self.root, "home")
+        write(self.home, "app/package.json", b'{"name":"app"}\n')
+        write(self.home, "app/node_modules/pkg/index.js", b"module code" * 10)
+        write(self.home, "app/node_modules/pkg/helper.js", b"helper code" * 10)
+        self.empty_sub = os.path.join(self.home, "app/node_modules/empty_sub/nested_empty")
+        os.makedirs(self.empty_sub, exist_ok=True)
+        self.link_path = os.path.join(self.home, "app/node_modules/.bin/tool")
+        os.makedirs(os.path.dirname(self.link_path), exist_ok=True)
+        os.symlink("../pkg/index.js", self.link_path)
+        self.perm_dir = os.path.join(self.home, "app/node_modules/pkg")
+        self.perm_file = os.path.join(self.home, "app/node_modules/pkg/index.js")
+        os.chmod(self.perm_file, 0o640)
+        os.chmod(self.perm_dir, 0o750)
+        self._age_tree(os.path.join(self.home, "app/node_modules"))
+
+    def tearDown(self) -> None:
+        try:
+            os.chmod(self.perm_dir, 0o755)
+        except OSError:
+            pass
+        os.environ.pop("AGENTDUPES_HOME", None)
+        self._tmp.cleanup()
+
+    def _age_tree(self, top: str) -> None:
+        old = time.time() - 3 * 86400
+        for cur, dirs, _files in os.walk(top, followlinks=False):
+            os.utime(cur, (old, old))
+
+    def _approve_folder(self):
+        from agentdupes.propose import bind_decisions
+        from agentdupes.types import APPROVE, Decision
+
+        session = Scanner().scan_roots([self.home])
+        build_proposals(session)
+        d = os.path.join(self.home, "app/node_modules")
+        proposal = next(p for p in session.proposals if p.paths == [d])
+        session.decisions.append(Decision(proposal_id=proposal.id,
+                                          proposal_digest=proposal.digest,
+                                          kind=APPROVE, timestamp=""))
+        session.confirmed_at = "2026-01-01T00:00:00Z"
+        approved, refusals = bind_decisions(session, session.decisions)
+        self.assertEqual(refusals, [])
+        return d, approved
+
+    def test_exact_move_and_restore_preserves_empty_dirs_symlinks_and_perms(self) -> None:
+        from agentdupes.executor import quarantine_approved, restore_batch, verify_batch
+
+        d, approved = self._approve_folder()
+        report = quarantine_approved(self.config, approved)
+        self.assertEqual(report.failed, [])
+        self.assertEqual(len(report.moved), len(approved))
+        self.assertFalse(os.path.exists(d),
+                         "entire folder including symlinks and empty dirs must move")
+        self.assertFalse(os.path.lexists(self.link_path),
+                         "symlink must not stay behind after quarantine")
+
+        v = verify_batch(self.config, report.batch.batch_id)
+        self.assertEqual(v["problems"], [])
+
+        restored = restore_batch(self.config, report.batch.batch_id)
+        self.assertEqual(restored.failed, [])
+        self.assertEqual(len(restored.restored), len(approved))
+        self.assertTrue(os.path.isdir(self.empty_sub),
+                        "empty subfolder must come back on restore")
+        self.assertTrue(os.path.islink(self.link_path),
+                        "symlink must come back as a symlink")
+        self.assertEqual(os.readlink(self.link_path), "../pkg/index.js")
+        if os.name == "posix":
+            self.assertEqual(os.stat(self.perm_file).st_mode & 0o777, 0o640)
+            self.assertEqual(os.stat(self.perm_dir).st_mode & 0o777, 0o750)
+
+    def test_new_entry_after_scan_blocks_folder_move(self) -> None:
+        from agentdupes.executor import quarantine_approved
+
+        d, approved = self._approve_folder()
+        sneak = os.path.join(d, "brand_new.txt")
+        with open(sneak, "wb") as fh:
+            fh.write(b"appeared after scan")
+        report = quarantine_approved(self.config, approved)
+        self.assertEqual(report.moved, [])
+        self.assertEqual(len(report.failed), len(approved))
+        self.assertTrue(os.path.exists(sneak))
+
+    def test_removed_entry_after_scan_blocks_folder_move(self) -> None:
+        from agentdupes.executor import quarantine_approved
+
+        d, approved = self._approve_folder()
+        os.rmdir(self.empty_sub)
+        report = quarantine_approved(self.config, approved)
+        self.assertEqual(report.moved, [])
+        self.assertEqual(len(report.failed), len(approved))
+        self.assertTrue(os.path.isdir(d))
+
+    def test_cross_filesystem_exdev_refuses_safely(self) -> None:
+        import errno
+        from unittest import mock
+        from agentdupes.executor import quarantine_approved
+
+        d, approved = self._approve_folder()
+        real_rename = os.rename
+
+        def fake_rename(src, dst):
+            if src == d:
+                raise OSError(errno.EXDEV, "Invalid cross-device link")
+            return real_rename(src, dst)
+
+        with mock.patch("os.rename", side_effect=fake_rename):
+            report = quarantine_approved(self.config, approved)
+        self.assertEqual(report.moved, [])
+        self.assertEqual(len(report.failed), len(approved))
+        self.assertTrue(os.path.isdir(d))
+        self.assertTrue(os.path.islink(self.link_path))
+
 if __name__ == "__main__":
     unittest.main()

@@ -320,6 +320,7 @@ class ApprovedItem:
     keeper_mtime_ns: int = 0
     keeper_sha256: str = ""
     folder_root: str = ""         # set when the item is part of a folder move
+    folder_entries: list[dict] = field(default_factory=list)  # scanned dirs/symlinks under folder_root
 
     def to_json(self) -> dict:
         return dict(self.__dict__)
@@ -346,6 +347,7 @@ class BatchEntry:
     error: str = ""
     keeper_path: str = ""          # the duplicate copy that must stay
     folder_root: str = ""          # set when the entry is part of a folder move
+    folder_quarantine_root: str = ""  # quarantined folder dir for atomic folder move
 
     def to_json(self) -> dict:
         return dict(self.__dict__)
@@ -363,6 +365,7 @@ class BatchEntry:
             error=str(data.get("error", "")),
             keeper_path=str(data.get("keeper_path", "")),
             folder_root=str(data.get("folder_root", "")),
+            folder_quarantine_root=str(data.get("folder_quarantine_root", "")),
         )
 
 
