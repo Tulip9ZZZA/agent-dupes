@@ -1,0 +1,330 @@
+"""The executor: re-verifies everything, then moves approved items only.
+
+Ported ideas from SafeDupes safedupes-core (MIT), with the license notice
+kept in this repository's LICENSE:
+
+- Quarantine only. Nothing is ever overwritten or deleted here.
+- Right before each move the executor re-verifies size, mtime and the full
+  sha256 digest against the scan record. Any mismatch refuses the move.
+  An empty digest never matches anything.
+- Same filesystem moves are hardlink + unlink: the link fails with EEXIST
+  if the destination appeared, so quarantine cannot clobber anything.
+- Cross device moves go through a fsynced temp copy whose digest is
+  checked before the link is published.
+- Restore never overwrites: an existing destination is a conflict and both
+  files are kept.
+- Symlinks are never moved or followed. Protected paths are re-checked by
+  resolved components at execution time, not trusted from the proposal.
+- Purge exists, is interactive only, and refuses to run for an agent.
+"""
+
+from __future__ import annotations
+
+import os
+
+from .hash import compute_sha256, verify_unchanged
+from .manifest import fresh_batch, load_batch, save_batch
+from .policy import protected_reason
+from .types import ApprovedItem, Batch, BatchEntry
+
+
+class ExecutorReport:
+    def __init__(self) -> None:
+        self.batch: Batch | None = None
+        self.moved: list[str] = []
+        self.failed: list[dict] = []
+        self.conflicts: list[str] = []
+        self.restored: list[str] = []
+
+    def to_json(self) -> dict:
+        return {
+            "batch_id": self.batch.batch_id if self.batch else None,
+            "moved": list(self.moved),
+            "failed": list(self.failed),
+            "conflicts": list(self.conflicts),
+            "restored": list(self.restored),
+        }
+
+
+# ---------------------------------------------------------------------------
+# Quarantine
+# ---------------------------------------------------------------------------
+
+
+def quarantine_approved(config, approved: list[ApprovedItem],
+                        report: ExecutorReport | None = None) -> ExecutorReport:
+    """Quarantine a list of ApprovedItem, the only accepted input type.
+
+    The manifest is written before the batch starts and updated after each
+    move. A crash mid-batch leaves every moved file restorable.
+    """
+    report = report or ExecutorReport()
+    if not approved:
+        return report
+
+    batch = fresh_batch(config, approved)
+    report.batch = batch
+
+    for index, entry in enumerate(batch.entries):
+        status, error = _move_one(config, entry)
+        entry.status = status
+        entry.error = error
+        if status == "moved":
+            report.moved.append(entry.original_path)
+        else:
+            report.failed.append({"path": entry.original_path, "why": error})
+        # Durable update after every single move, so a kill mid-batch
+        # still leaves a manifest that describes reality exactly.
+        save_batch(config, batch)
+
+    return report
+
+
+def _move_one(config, entry: BatchEntry) -> tuple[str, str]:
+    """Move one entry into quarantine. Returns (status, error)."""
+    src = entry.original_path
+
+    # Defense in depth: the gate already rejected protected paths, but the
+    # executor re-checks by resolved components right before moving.
+    reason = protected_reason(src)
+    if reason:
+        return "skipped", f"protected at execution time ({reason})"
+
+    if os.path.islink(src) or not os.path.isfile(src):
+        return "skipped", "not a plain regular file"
+
+    # Gate 1: the file must still match the scan fingerprint, digest included.
+    if not verify_unchanged(src, entry.size, entry.mtime_ns, entry.sha256):
+        return "failed", "file changed after scan (size, mtime or digest mismatch), refusing to move"
+
+    # Gate 2: the destination must still be free. It was chosen fresh, but
+    # time passed and the disk is shared with the whole world.
+    dst = entry.quarantine_path
+    if os.path.exists(dst) or os.path.islink(dst):
+        return "failed", "quarantine destination already exists"
+
+    try:
+        parent = os.path.dirname(dst)
+        os.makedirs(parent, exist_ok=True)
+        _publish_without_overwrite(src, dst, entry.sha256, entry.size)
+        os.unlink(src)
+        _fsync_dir(parent)
+        return "moved", ""
+    except FileExistsError:
+        return "failed", "destination appeared during move, nothing overwritten"
+    except OSError as exc:
+        # The unlink after a published link is the only step that removes
+        # the source; everything else leaves the source untouched.
+        if os.path.exists(src) and os.path.exists(dst):
+            # Source still present and a copy landed: clean the copy up,
+            # keep the source, report failure. Never lose data.
+            try:
+                os.unlink(dst)
+            except OSError:
+                pass
+        return "failed", f"move failed: {exc}"
+
+
+def _publish_without_overwrite(src: str, dst: str, sha256: str, size: int) -> None:
+    """Publish dst from src without any possibility of overwriting.
+
+    Same filesystem: os.link fails with EEXIST if dst exists, and the
+    caller sees the FileExistsError. Cross filesystem only: fsynced temp
+    copy, digest check, then link the temp file into place (which still
+    fails if dst appeared meanwhile), then remove the temp file.
+    """
+    try:
+        os.link(src, dst)
+        return
+    except OSError as exc:
+        if exc.errno != 18:  # EXDEV is the only reason to take the copy path
+            raise
+    # Cross device path: verified copy through a temp file.
+    tmp = dst + ".agentdupes_tmp"
+    try:
+        _copy_synced(src, tmp)
+        copied = compute_sha256(tmp)
+        if copied != sha256 or os.path.getsize(tmp) != size:
+            raise OSError("verified copy failed digest check, aborting the move")
+        os.link(tmp, dst)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _copy_synced(src: str, dst: str) -> None:
+    import shutil
+
+    shutil.copyfile(src, dst)
+    fd = os.open(dst, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _fsync_dir(path: str) -> None:
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Restore
+# ---------------------------------------------------------------------------
+
+
+def restore_batch(config, batch_id: str, report: ExecutorReport | None = None) -> ExecutorReport:
+    """Restore every moved entry of a batch. Never overwrites."""
+    report = report or ExecutorReport()
+    batch = load_batch(config, batch_id)
+    report.batch = batch
+
+    if batch.purged:
+        report.failed.append({"path": "*", "why": "batch was purged, nothing left to restore"})
+        return report
+
+    for entry in batch.entries:
+        if entry.status != "moved":
+            continue
+        src = entry.quarantine_path
+        dst = entry.original_path
+
+        if os.path.exists(dst) or os.path.islink(dst):
+            report.conflicts.append(dst)
+            continue
+
+        try:
+            st = os.lstat(src)
+        except OSError:
+            report.failed.append({"path": dst, "why": "quarantined copy is missing"})
+            continue
+        if not os.path.isfile(src) or os.path.islink(src) or st.st_size != entry.size:
+            report.failed.append({"path": dst, "why": "quarantined copy changed size"})
+            continue
+        if compute_sha256(src) != entry.sha256:
+            report.failed.append({"path": dst, "why": "quarantined copy failed digest check"})
+
+            continue
+
+        try:
+            parent = os.path.dirname(dst)
+            os.makedirs(parent, exist_ok=True)
+            _publish_without_overwrite(src, dst, entry.sha256, entry.size)
+            os.unlink(src)
+            _fsync_dir(parent)
+            entry.status = "restored"
+            report.restored.append(dst)
+        except FileExistsError:
+            report.conflicts.append(dst)
+        except OSError as exc:
+            if os.path.exists(dst) and os.path.exists(src):
+                try:
+                    os.unlink(dst)
+                except OSError:
+                    pass
+            report.failed.append({"path": dst, "why": f"restore failed: {exc}"})
+
+    save_batch(config, batch)
+    return report
+
+
+# ---------------------------------------------------------------------------
+# Purge
+# ---------------------------------------------------------------------------
+
+PURGE_PHRASE = "PURGE"
+
+
+def purge_batch(config, batch_id: str, confirm_input) -> dict:
+    """Permanently delete a quarantined batch. Human typed confirmation.
+
+    ``confirm_input`` is a callable returning the typed phrase, wired to
+    stdin by the CLI. Refuses when stdin is not a terminal, so an agent
+    running the CLI from a pipe can never purge. This is deliberate: the
+    agent never runs purge.
+    """
+    batch = load_batch(config, batch_id)
+    if batch.purged:
+        return {"ok": False, "why": "batch already purged"}
+
+    moved_paths = [e.quarantine_path for e in batch.entries if e.status == "moved"]
+    if not moved_paths:
+        return {"ok": False, "why": "nothing moved in this batch, nothing to purge"}
+
+    import sys
+
+    if not sys.stdin.isatty():
+        return {
+            "ok": False,
+            "why": "purge needs a typed confirmation in your own terminal",
+        }
+
+    expected = f"{PURGE_PHRASE} {batch_id}"
+    print(f"This permanently deletes {len(moved_paths)} quarantined files.")
+    print("Quarantine does not free disk space on the same drive until you purge.")
+    print(f"Type exactly: {expected}")
+    typed = (confirm_input() or "").strip()
+    if typed != expected:
+        return {"ok": False, "why": "confirmation phrase did not match, nothing deleted"}
+
+    deleted = 0
+    failed = 0
+    root_real = os.path.realpath(config.quarantine_root)
+    for qp in moved_paths:
+        # Component check: only files inside the quarantine tree of this
+        # config may ever be purged.
+        inside = os.path.realpath(qp).startswith(root_real + os.sep)
+        if not inside or not os.path.isfile(qp) or os.path.islink(qp):
+            failed += 1
+            continue
+        try:
+            os.unlink(qp)
+            deleted += 1
+        except OSError:
+            failed += 1
+
+    if failed == 0:
+        batch.purged = True
+        save_batch(config, batch)
+    return {"ok": failed == 0, "deleted": deleted, "failed": failed,
+            "batch_id": batch_id}
+
+
+def verify_batch(config, batch_id: str) -> dict:
+    """Read only check: every moved entry still matches its manifest."""
+    batch = load_batch(config, batch_id)
+    problems = []
+    checked = 0
+    for entry in batch.entries:
+        if entry.status not in ("moved", "restored"):
+            continue
+        checked += 1
+        path = entry.quarantine_path
+        if entry.status == "restored":
+            path = entry.original_path
+        if batch.purged and entry.status == "moved":
+            continue
+        try:
+            st = os.lstat(path)
+        except OSError:
+            problems.append({"path": path, "why": "missing"})
+            continue
+        if st.st_size != entry.size or not os.path.isfile(path):
+            problems.append({"path": path, "why": "size mismatch"})
+            continue
+        if compute_sha256(path) != entry.sha256:
+            problems.append({"path": path, "why": "digest mismatch"})
+    return {
+        "batch_id": batch_id,
+        "checked": checked,
+        "problems": problems,
+        "purged": batch.purged,
+    }

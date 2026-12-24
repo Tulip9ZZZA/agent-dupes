@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-dupes.local/schemas/proposal.schema.json",
+  "title": "Proposal",
+  "description": "A proposal to clean a set of scanned items. Tier is one of safe, caution, inspect. The policy gate may raise the tier or reject the proposal, never lower it.",
+  "type": "object",
+  "required": ["id", "item_ids", "paths", "category", "tier", "reason", "evidence", "what_breaks", "how_to_restore", "source"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {"type": "string", "minLength": 1, "maxLength": 64},
+    "item_ids": {"type": "array", "items": {"type": "string"}},
+    "paths": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1},
+    "category": {"type": "string", "minLength": 1, "maxLength": 64},
+    "tier": {"enum": ["safe", "caution", "inspect"]},
+    "reason": {"type": "string", "minLength": 1, "maxLength": 400},
+    "evidence": {"type": "array", "items": {"type": "string", "maxLength": 300}, "maxItems": 12},
+    "what_breaks": {"type": "string", "maxLength": 400},
+    "how_to_restore": {"type": "string", "maxLength": 400},
+    "source": {"enum": ["rules", "agent"]},
+    "group": {"type": "string", "maxLength": 64}
+  }
+}

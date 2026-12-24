@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-dupes.local/schemas/filefact.schema.json",
+  "title": "FileFact",
+  "description": "Facts the scanner collected about one path. Produced only by code.",
+  "type": "object",
+  "required": ["path", "size", "allocated_size", "mtime_ns", "sha256", "kind", "link_target", "link_resolved", "owner_app", "git_state", "cloud_synced", "in_use", "file_type", "is_duplicate", "duplicate_group", "hardlink_count", "protected", "note"],
+  "additionalProperties": false,
+  "properties": {
+    "path": {"type": "string", "minLength": 1},
+    "size": {"type": "integer", "minimum": 0},
+    "allocated_size": {"type": "integer", "minimum": 0},
+    "mtime_ns": {"type": "integer"},
+    "sha256": {"type": "string", "pattern": "^$|^[0-9a-f]{64}$"},
+    "kind": {"enum": ["file", "dir", "symlink", "other"]},
+    "link_target": {"type": "string"},
+    "link_resolved": {"type": "string"},
+    "owner_app": {"type": "string"},
+    "git_state": {"enum": ["", "clean", "dirty", "unpushed", "unknown"]},
+    "cloud_synced": {"type": "boolean"},
+    "in_use": {"type": "boolean"},
+    "file_type": {"type": "string"},
+    "is_duplicate": {"type": "boolean"},
+    "duplicate_group": {"type": "string", "pattern": "^$|^[0-9a-f]{64}$"},
+    "hardlink_count": {"type": "integer", "minimum": 1},
+    "protected": {"type": "boolean"},
+    "note": {"type": "string"}
+  }
+}

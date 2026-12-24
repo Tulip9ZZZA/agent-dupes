@@ -1,0 +1,356 @@
+"""Proposal building and the agent boundary.
+
+Stage 1 and 2 run with no LLM: rules produce proposals for caches, build
+output, package stores, installers and exact duplicates. Unknown files are
+collected for the agent to investigate (stage 3) or reported as unexamined.
+
+Agent proposals enter here as JSON, pass through the policy gate, and come
+out with their tier clamped to the floor. The gate can raise and reject,
+never lower.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from datetime import datetime, timezone
+
+from .policy import gate_proposal, honest_reclaim_bytes
+from .rules import (
+    CARD_MIN_BYTES,
+    UNKNOWN_BUDGET_BYTES,
+    UNKNOWN_INVESTIGATE_BYTES,
+    classify,
+)
+from .types import (
+    CAUTION,
+    INSPECT,
+    SAFE,
+    Proposal,
+    ScanSession,
+    max_tier,
+)
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _proposal_id(prefix: str, paths: list[str]) -> str:
+    blob = "\n".join(sorted(paths)).encode("utf-8")
+    return f"{prefix}-{hashlib.sha256(blob).hexdigest()[:10]}"
+
+
+def build_proposals(session: ScanSession) -> list[Proposal]:
+    """Rule based proposals, plus the unknown bucket for the agent.
+
+    Every returned proposal has passed the gate already, because rules are
+    subject to the same floors as the agent.
+    """
+    proposals: list[Proposal] = []
+    unknown_large: list[str] = []
+    unknown_small: list[str] = []
+    tiny: list[str] = []
+
+    for path, fact in sorted(session.facts.items()):
+        if fact.kind != "file" or fact.note or fact.protected:
+            continue
+        if not fact.sha256:
+            continue
+
+        if fact.is_duplicate:
+            continue  # handled after the loop with keeper logic
+
+        entry = classify(fact, session)
+        if entry is not None:
+            proposal = _rule_proposal(entry, fact, path)
+            if proposal is not None:
+                proposals.append(proposal)
+            continue
+
+        if fact.size >= UNKNOWN_INVESTIGATE_BYTES:
+            unknown_large.append(path)
+        elif fact.size >= CARD_MIN_BYTES:
+            unknown_small.append(path)
+        else:
+            # Too small to matter: never carded, but reported.
+            tiny.append(path)
+
+    # Exact duplicate groups: keeper is the oldest mtime, ties go to the
+    # shortest path. Non-keepers are proposed Safe, keeper is marked.
+    proposals.extend(_duplicate_proposals(session))
+
+    # Unknown large files: one card each, Inspect, queued for the agent.
+    for path in unknown_large:
+        fact = session.facts[path]
+        proposal = Proposal(
+            id=_proposal_id("U", [path]),
+            item_ids=[path],
+            paths=[path],
+            category="unknown-large",
+            tier=INSPECT,
+            reason="large file no rule can explain, worth a look before deciding",
+            evidence=[f"{fact.size} bytes, type {fact.file_type or 'unknown'}"],
+            what_breaks="unknown until it is investigated",
+            how_to_restore="from quarantine, if there is another copy anywhere",
+            source="rules",
+        )
+        proposals.append(proposal)
+
+    # Unknown small files above 1 MiB: grouped into one Inspect card.
+    total_small = sum(session.facts[p].size for p in unknown_small)
+    if unknown_small and total_small <= UNKNOWN_BUDGET_BYTES:
+        proposal = Proposal(
+            id=_proposal_id("S", unknown_small),
+            item_ids=list(unknown_small),
+            paths=list(unknown_small),
+            category="unknown-small",
+            tier=INSPECT,
+            reason="a batch of smaller files nothing could identify",
+            evidence=[f"{len(unknown_small)} files, {total_small} bytes total"],
+            what_breaks="unknown, they were not investigated individually",
+            how_to_restore="from quarantine, one by one",
+            source="rules",
+        )
+        proposals.append(proposal)
+    elif unknown_small:
+        session.unexamined.append(
+            f"{len(unknown_small)} small unidentified files "
+            f"({total_small} bytes) were not examined"
+        )
+
+    if tiny:
+        session.unexamined.append(
+            f"{len(tiny)} files under 1 MiB with no rule classification "
+            "were not examined"
+        )
+
+    # Run every rule proposal through the same gate the agent faces.
+    gated: list[Proposal] = []
+    for proposal in proposals:
+        verdict = gate_proposal(proposal, session)
+        session.gate_log.append({"source": proposal.source, **verdict.to_json()})
+        if verdict.verdict == "ok" and verdict.proposal is not None:
+            gated.append(verdict.proposal)
+
+    session.proposals = gated
+    return gated
+
+
+def _rule_proposal(entry: dict, fact, path: str) -> Proposal:
+    evidence = [f"{fact.size} bytes"]
+    if entry.get("owner_app"):
+        evidence.append(f"owned by {entry['owner_app']}")
+    if fact.hardlink_count > 1:
+        evidence.append(f"hardlinked {fact.hardlink_count} times, space may not return")
+    reclaim = fact.size if fact.hardlink_count == 1 else 0
+    return Proposal(
+        id=_proposal_id(entry["category"], [path]),
+        item_ids=[path],
+        paths=[path],
+        category=entry["category"],
+        tier=entry["tier"],
+        reason=f"{entry['reason']} (about {reclaim} bytes return after purge)",
+        evidence=evidence,
+        what_breaks=entry["what_breaks"],
+        how_to_restore=entry["how_to_restore"],
+        source="rules",
+        group=entry["group"],
+    )
+
+
+def _duplicate_proposals(session: ScanSession) -> list[Proposal]:
+    groups: dict[str, list[str]] = {}
+    for path, fact in session.facts.items():
+        if fact.is_duplicate and fact.kind == "file" and not fact.note:
+            groups.setdefault(fact.duplicate_group, []).append(path)
+
+    proposals: list[Proposal] = []
+    for digest, paths in groups.items():
+        if len(paths) < 2:
+            continue
+        keeper = min(paths, key=lambda p: (session.facts[p].mtime_ns, len(p)))
+        non_keepers = [p for p in paths if p != keeper]
+        if not non_keepers:
+            continue
+        total = sum(session.facts[p].size for p in non_keepers)
+        keeper_fact = session.facts[keeper]
+        evidence = [
+            f"identical content: sha256 {digest[:16]}...",
+            f"keeper: {keeper} (oldest copy)",
+            f"{len(non_keepers)} extra cop{'y' if len(non_keepers) == 1 else 'ies'}, "
+            f"{total} bytes return after purge",
+        ]
+        if keeper_fact.hardlink_count > 1:
+            evidence.append("hardlinks involved, space may not return")
+        proposal = Proposal(
+            id=_proposal_id("dup", non_keepers),
+            item_ids=list(non_keepers),
+            paths=list(non_keepers),
+            category="duplicate",
+            tier=SAFE,
+            reason=f"exact duplicate of {os.path.basename(keeper)}, keep the oldest copy",
+            evidence=evidence,
+            what_breaks="nothing, the keeper still has the identical content",
+            how_to_restore="restore from quarantine, or copy the keeper back",
+            source="rules",
+            group="duplicates",
+        )
+        proposals.append(proposal)
+    return proposals
+
+
+# ---------------------------------------------------------------------------
+# Agent boundary
+# ---------------------------------------------------------------------------
+
+
+def merge_agent_proposals(session: ScanSession, agent_proposals: list[dict]) -> dict:
+    """Validate LLM output and merge it with the rule proposals.
+
+    Every agent proposal is checked against the scan and the floors. The
+    returned report lists accepted, raised and rejected proposals so the
+    harness can show exactly what the gate did.
+    """
+    accepted: list[Proposal] = []
+    report: dict = {"accepted": [], "rejected": [], "raised": []}
+
+    # Keep existing rule proposals; agent proposals may only add coverage
+    # for unknowns or raise tiers on existing ones.
+    existing = {p.id: p for p in session.proposals}
+
+    for raw in agent_proposals:
+        try:
+            proposal = Proposal.from_json(raw)
+            proposal.source = "agent"
+        except (ValueError, KeyError, TypeError) as exc:
+            report["rejected"].append({"proposal": raw, "why": f"invalid proposal: {exc}"})
+            continue
+
+        verdict = gate_proposal(proposal, session)
+        session.gate_log.append({"source": "agent", **verdict.to_json()})
+
+        if verdict.verdict != "ok":
+            report["rejected"].append({
+                "proposal_id": proposal.id,
+                "why": "; ".join(verdict.reasons) or verdict.verdict,
+            })
+            continue
+
+        merged = verdict.proposal
+        assert merged is not None
+        # Remember any tier raise for the report.
+        for change in verdict.tier_changes:
+            report["raised"].append(change)
+
+        # If this overlaps an existing rule proposal by paths, take the
+        # riskier tier of the two and keep the rule's id.
+        overlap = _find_overlap(merged, existing)
+        if overlap is not None:
+            overlap.tier = max_tier(overlap.tier, merged.tier)
+            report["accepted"].append({
+                "proposal_id": overlap.id,
+                "note": f"merged with rule proposal {overlap.id}",
+            })
+            continue
+
+        existing[merged.id] = merged
+        accepted.append(merged)
+        report["accepted"].append({"proposal_id": merged.id})
+
+    session.proposals = list(existing.values())
+    return report
+
+
+def _find_overlap(proposal: Proposal, existing: dict[str, Proposal]) -> Proposal | None:
+    proposal_set = set(proposal.paths) | set(proposal.item_ids)
+    for other in existing.values():
+        other_set = set(other.paths) | set(other.item_ids)
+        if proposal_set & other_set:
+            return other
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Decision binding: the only door into the executor
+# ---------------------------------------------------------------------------
+
+
+def bind_decisions(
+    session: ScanSession,
+    decisions: list,
+) -> tuple[list, list[dict]]:
+    """Turn approved decisions into executor input, or refuse.
+
+    A decision is honoured only when:
+
+    - its proposal id exists in this session,
+    - its proposal digest matches the digest of the proposal as gated,
+    - the proposal is still present with the same paths.
+
+    Anything else lands in refusals and never reaches the executor. The
+    returned list contains ApprovedItem objects, the only type the
+    executor accepts.
+    """
+    from .types import APPROVE, ApprovedItem, Decision  # local import: no cycle
+
+    approved: list[ApprovedItem] = []
+    refusals: list[dict] = []
+
+    by_id = {p.id: p for p in session.proposals}
+    seen_decisions: set[str] = set()
+
+    for decision in decisions:
+        if decision.proposal_id in seen_decisions:
+            refusals.append({
+                "proposal_id": decision.proposal_id,
+                "why": "duplicate decision for one proposal",
+            })
+            continue
+        seen_decisions.add(decision.proposal_id)
+
+        proposal = by_id.get(decision.proposal_id)
+        if proposal is None:
+            refusals.append({
+                "proposal_id": decision.proposal_id,
+                "why": "unknown proposal: not in this session",
+            })
+            continue
+        if decision.proposal_digest != proposal.digest:
+            refusals.append({
+                "proposal_id": decision.proposal_id,
+                "why": "proposal changed since the decision was made",
+            })
+            continue
+        if decision.kind != APPROVE:
+            continue  # keep and later decide nothing
+
+        # The gate verdict is re-checked here: the proposal must still
+        # pass, and every fact must still exist unchanged.
+        verdict = gate_proposal(proposal, session)
+        if verdict.verdict != "ok":
+            refusals.append({
+                "proposal_id": decision.proposal_id,
+                "why": "proposal no longer passes the gate: " + "; ".join(verdict.reasons),
+            })
+            continue
+
+        for path in proposal.paths:
+            fact = session.fact_for(path)
+            if fact is None or fact.kind != "file" or not fact.sha256:
+                refusals.append({
+                    "proposal_id": decision.proposal_id,
+                    "why": f"item is not a hashable scanned file: {path}",
+                })
+                continue
+            approved.append(ApprovedItem(
+                proposal_id=proposal.id,
+                path=fact.path,
+                size=fact.size,
+                mtime_ns=fact.mtime_ns,
+                sha256=fact.sha256,
+                category=proposal.category,
+                tier=proposal.tier,
+            ))
+
+    return approved, refusals

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-dupes.local/schemas/decision.schema.json",
+  "title": "Decision",
+  "description": "One swipe from the human. Pinned to the digest of the proposal as shown, so an altered proposal cannot be approved with a stale decision.",
+  "type": "object",
+  "required": ["proposal_id", "proposal_digest", "kind", "timestamp", "decided_by"],
+  "additionalProperties": false,
+  "properties": {
+    "proposal_id": {"type": "string", "minLength": 1},
+    "proposal_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "kind": {"enum": ["approve", "keep", "later"]},
+    "timestamp": {"type": "string"},
+    "decided_by": {"enum": ["user"]}
+  }
+}
